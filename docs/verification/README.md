@@ -48,6 +48,7 @@ For the headless platform, run `pnpm demo:platform` from the repository root. It
 Use only mapped, tested commands:
 
 - [The headless command line](headless-cli.md)
+- [Feishu messaging connector](feishu.md)
 - [Chat turns](chat-turns.md)
 - [Queued webhooks and Python workers](automation-queues.md)
 - [Browser WebSocket delivery and the SSE fallback](websocket-browser.md)
