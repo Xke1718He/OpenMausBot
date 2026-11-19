@@ -64,6 +64,7 @@ vi.mock("./ICloudCalendarCard", () => ({ ICloudCalendarCard: () => null }));
 vi.mock("./PostizCard", () => ({
   PostizCard: () => createElement("div", { "data-postiz-card": true }, "Postiz"),
 }));
+vi.mock("./FeishuCard", () => ({ FeishuCard: () => createElement("div", { "data-feishu-card": true }, "Feishu / Lark") }));
 import { HOSTED_MCP_APPS } from "@/lib/hosted-mcp-apps";
 import { APPS_PREVIEW_COUNT, PluginsPanel, USED_BY_AVATAR_SIZE, botsUsingService } from "./PluginsPanel";
 import { AppTile, AppTileView, type AppTileProps } from "./AppTile";
@@ -81,6 +82,7 @@ const POSTIZ_CONNECTED = 22;
 const EMAIL_CONNECTED = 23;
 const GOOGLE_CONNECTED = 24;
 const ICLOUD_CONNECTED = 34;
+const FEISHU_CONNECTED = 35;
 const MODE = 4;
 const SEARCH = 15;
 const HOSTED_CONNECTED = 18;
@@ -175,6 +177,21 @@ describe("Apps pop-up", () => {
     const html = render().html;
     expect(html).toContain('data-hosted-app="whop"');
     expect(html).toContain('data-hosted-app="agentcard"');
+  });
+  it("finds Feishu by Chinese, English and Lark names, includes Communication, and counts a connection", () => {
+    const wrapper = () => render().nodes.find(node => node.props["data-native-card"] === "feishu")!;
+    for (const search of ["飞书", "feishu", "lark", "la"]) {
+      fixture.overrides.set(SEARCH, search);
+      expect(wrapper().props.className).toBe("contents");
+    }
+    fixture.overrides.set(SEARCH, "notion"); expect(wrapper().props.className).toBe("hidden");
+    fixture.overrides.set(SEARCH, ""); fixture.overrides.set(CATEGORY, "Communication");
+    expect(wrapper().props.className).toBe("contents");
+    fixture.overrides.set(CATEGORY, "Social"); expect(wrapper().props.className).toBe("hidden");
+    fixture.overrides.set(CATEGORY, null); fixture.overrides.set(TAB, "connected"); fixture.overrides.set(FEISHU_CONNECTED, false);
+    expect(wrapper().props.className).toBe("hidden");
+    fixture.overrides.set(FEISHU_CONNECTED, true); expect(wrapper().props.className).toBe("contents");
+    expect(render().html).toContain("2 connected");
   });
   it("names the connected hosted apps in the setup notice", () => {
     fixture.overrides.set(CONFIGURED, false);
@@ -637,7 +654,7 @@ describe("Apps pop-up", () => {
     expect(fixture.overrides.get(20)).toBe("Productivity");
   });
 
-  const MCP_SERVERS = 25, SUGGESTIONS = 29;
+  const MCP_SERVERS = 25, SUGGESTIONS = 30;
   const headings = (html: string) => [...html.matchAll(/<h3 id="[^"]*"[^>]*>([^<]*)/g)].map((match) => match[1]);
   const tiles = (html: string) => [...html.matchAll(/data-app-tile="([^"]*)"/g)].map((match) => match[1]).filter((slug) => !HOSTED_MCP_APPS.some((app) => app.id === slug));
   const server = (name: string, extra: Record<string, unknown> = {}) => ({ name, type: "http", url: `https://${name}.example/mcp`, headerKeys: [], enabled: true, ...extra });
@@ -751,7 +768,7 @@ describe("Apps pop-up", () => {
   it("doesn't call the Connected view empty while an MCP server is listed there", () => {
     fixture.overrides.set(STATUS, {});
     fixture.overrides.set(TAB, "connected");
-    for (const index of [X_CONNECTED, POSTIZ_CONNECTED, EMAIL_CONNECTED, GOOGLE_CONNECTED, ICLOUD_CONNECTED]) fixture.overrides.set(index, false);
+    for (const index of [X_CONNECTED, POSTIZ_CONNECTED, EMAIL_CONNECTED, GOOGLE_CONNECTED, ICLOUD_CONNECTED, FEISHU_CONNECTED]) fixture.overrides.set(index, false);
     fixture.overrides.set(18, Object.fromEntries(HOSTED_MCP_APPS.map((app) => [app.id, false])));
     const emptyTitle = connectedInventoryCopy("ready").title;
     expect(render().html).toContain(emptyTitle);

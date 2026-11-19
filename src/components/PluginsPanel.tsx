@@ -30,7 +30,9 @@ import { appCategoryLabel, CATEGORY_SECTION_SIZE, catalogCategory, catalogSectio
 import { McpServersPanel } from "./McpServersPanel";
 import { ComposioDashboardBanner } from "./ComposioDashboardBanner";
 import { composioAppName } from "./keys/ComposioUsers";
-import { HOSTED_MCP_APPS, mcpServerConnected, ownMcpServer, PARTNER_APP, type HostedApp, type HostedConnections, type HostedMcpAppId } from "@/lib/hosted-mcp-apps";
+import { HOSTED_MCP_APPS, mcpServerConnected, ownMcpServer, PARTNER_APP, type HostedConnections, type HostedMcpAppId } from "@/lib/hosted-mcp-apps";
+import { hostedShown, type AppsFilter } from "@/lib/hosted-app-visibility";
+export { hostedShown, type AppsFilter } from "@/lib/hosted-app-visibility";
 import { isRemoteMcpListing, type McpServerListing } from "./mcp-draft";
 import { useSuggestedApps } from "@/lib/app-suggestions";
 import { matchesCatalogSearch, SUGGESTED_SECTION_SIZE } from "../../shared/app-suggestions";
@@ -39,6 +41,8 @@ import { ICloudCalendarCard } from "./ICloudCalendarCard";
 import { PostizCard } from "./PostizCard";
 import { GOOGLE_CARD_SEARCH, GoogleCard } from "./GoogleCard";
 import { POSTIZ_CATALOG_CARD, POSTIZ_SEARCH } from "@/lib/postiz";
+import { FeishuCard } from "./FeishuCard";
+import { FEISHU_CATALOG_CARD, FEISHU_SEARCH } from "../../shared/feishu";
 import { X_CARD_SEARCH, XCard } from "./XCard";
 import { GITHUB_CARD_CATEGORIES, GITHUB_CARD_SEARCH, GithubAppCard } from "./github/GithubAppCard";
 import { useGithubConnected, useGithubShown } from "@/lib/github-sign-in";
@@ -81,13 +85,6 @@ export function botsWithLimitedServiceTools(bots: Bot[], instances: InstanceInfo
   });
 }
 
-/** Whether a hosted app's card shows: it matches the search, and the filter is All, or Connected and it isn't known to be
- * disconnected (unknown while its servers load). */
-export function hostedShown(app: HostedApp, search: string, filter: AppsFilter, connected: HostedConnections | null): boolean {
-  const matches = !search || `${app.label} ${app.keywords} ${t(app.description)}`.toLowerCase().includes(search.toLowerCase().trim());
-  return matches && (filter === "all" || (filter === "connected" && connected?.[app.id] !== false));
-}
-
 export type { CatalogPagination, ConnectorSetup } from "@/lib/app-catalog-cache";
 
 export function connectorSetupNotice(state: {
@@ -102,8 +99,6 @@ export function connectorSetupNotice(state: {
   }
   return { key: "connectors.notConfigured", tone: "warning" };
 }
-
-export type AppsFilter = "all" | "connected" | "mcp";
 
 export const APPS_PREVIEW_COUNT = 48;
 
@@ -158,7 +153,6 @@ export function PluginsPanel({ paged = false }: { paged?: boolean } = {}) {
   const [hostedConnected, setHostedConnected] = useState<HostedConnections | null>(null);
   const [cardsRefresh, setCardsRefresh] = useState(0);
   const [category, setCategory] = useState<string | null>(null);
-  // Appended after the older state so tests that seed state by call order keep their indices.
   const [xConnected, setXConnected] = useState<boolean | null>(null);
   const [postizConnected, setPostizConnected] = useState<boolean | null>(null);
   const [emailConnected, setEmailConnected] = useState<boolean | null>(null);
@@ -333,6 +327,7 @@ export function PluginsPanel({ paged = false }: { paged?: boolean } = {}) {
   const [suggestedSlot, setSuggestedSlot] = useState<HTMLElement | null>(null);
   // Last of the state, so tests that seed state by call order keep their indices.
   const [icloudConnected, setICloudConnected] = useState<boolean | null>(null);
+  const [feishuConnected, setFeishuConnected] = useState<boolean | null>(null);
 
   const openConnectUrl = async (url: string) => {
     if (opening.current) return;
@@ -441,6 +436,7 @@ export function PluginsPanel({ paged = false }: { paged?: boolean } = {}) {
   const showPostiz = (!search || `${POSTIZ_SEARCH} ${t("postiz.description")}`.toLowerCase().includes(search.toLowerCase().trim())) && (listing === "all" || (listing === "connected" && postizConnected !== false));
   const activeApp = useCallback((slug: string) => hasActiveConnection(status[slug]), [status]);
   const signedOut = useMemo(() => listing === "connected" ? matching.filter((card) => isConnected(card.slug) && !activeApp(card.slug)) : [], [listing, matching, isConnected, activeApp]);
+  const showFeishu = matchesCatalogSearch(`${FEISHU_SEARCH} ${t("feishu.description")}`, search) && (listing === "all" || (listing === "connected" && feishuConnected === true));
   const visible = useMemo(() => (listing === "connected" ? matching.filter((card) => activeApp(card.slug)) : matching)
     .map((card, index) => ({ card, index }))
     .sort((a, b) => Number(isConnected(b.card.slug)) - Number(isConnected(a.card.slug)) || a.index - b.index)
@@ -448,7 +444,7 @@ export function PluginsPanel({ paged = false }: { paged?: boolean } = {}) {
   const connectedHosted = HOSTED_MCP_APPS.filter((app) => hostedConnected?.[app.id]);
   const ownServers = mcpServers.filter((server) => ownMcpServer(server));
   const ownServerShown = (server: McpServerListing) => matchesCatalogSearch(`${server.name} ${isRemoteMcpListing(server) ? server.url : [server.command, ...server.args].join(" ")}`, search);
-  const connectedCount = Object.values(status).filter(hasActiveConnection).length + connectedHosted.length + ownServers.filter(mcpServerConnected).length + Number(emailConnected === true) + Number(githubSignedIn === true) + Number(xConnected === true) + Number(postizConnected === true) + Number(googleConnected === true) + Number(icloudConnected === true);
+  const connectedCount = Object.values(status).filter(hasActiveConnection).length + connectedHosted.length + ownServers.filter(mcpServerConnected).length + Number(emailConnected === true) + Number(githubSignedIn === true) + Number(xConnected === true) + Number(postizConnected === true) + Number(googleConnected === true) + Number(icloudConnected === true) + Number(feishuConnected === true);
   const connectedEmptyCopy = connectedInventoryCopy(inventoryPhase);
   const close = () => dispatch({ type: "togglePlugins", open: false });
   const appName = (slug: string) => cards?.find((card) => card.slug === slug)?.label ?? composioAppName(slug);
@@ -463,18 +459,17 @@ export function PluginsPanel({ paged = false }: { paged?: boolean } = {}) {
     if (surface !== "apps") dispatch({ type: "togglePlugins", open: true, surface: "apps" });
   };
 
-  /** Each hosted card with a category, under the catalog's own name for it. */
   const hostedCategories = useMemo(() => new Map<HostedMcpAppId, string>(HOSTED_MCP_APPS.flatMap((app) => "category" in app ? [[app.id, catalogCategory(cards ?? [], app.category)] as const] : [])), [cards]);
-  /** The categories an app of OpenMausBot's own lives in, each counted once. */
   const ownCategories = useMemo(() => [...new Set([...POSTIZ_CATALOG_CARD.categories, ...hostedCategories.values()])], [hostedCategories]);
-  const ranked = useMemo(() => rankCategories([...(cards ?? []), ...ownCategories.map((name) => ({ slug: `own:${name}`, categories: [name] }))], undefined, ownCategories), [cards, ownCategories]);
+  const ranked = useMemo(() => rankCategories([...(cards ?? []), FEISHU_CATALOG_CARD, ...ownCategories.map((name) => ({ slug: `own:${name}`, categories: [name] }))], undefined, ownCategories), [cards, ownCategories]);
   const moreCategories = ranked.more;
   const categoryInMore = category !== null && moreCategories.includes(category);
   const inCategoryView = filter === "all" && category !== null && !searching;
   const postizHere = showPostiz && (!inCategoryView || inCategory(POSTIZ_CATALOG_CARD, category));
   const hostedHere = (id: HostedMcpAppId) => shownHosted.has(id) && (!inCategoryView || hostedCategories.get(id) === category);
   const githubHere = showGithub && (!inCategoryView || inCategory({ slug: "github", categories: GITHUB_CARD_CATEGORIES }, category));
-  const nativeCardsShown = (!inCategoryView && (shownHosted.size > 0 || showEmail || showICloud || showX || showGoogle)) || HOSTED_MCP_APPS.some((app) => hostedHere(app.id)) || postizHere || githubHere || (filter === "connected" && ownServers.some((server) => server.enabled && ownServerShown(server)));
+  const feishuHere = showFeishu && (!inCategoryView || inCategory(FEISHU_CATALOG_CARD, category));
+  const nativeCardsShown = (!inCategoryView && (shownHosted.size > 0 || showEmail || showICloud || showX || showGoogle)) || HOSTED_MCP_APPS.some((app) => hostedHere(app.id)) || postizHere || githubHere || feishuHere || (filter === "connected" && ownServers.some((server) => server.enabled && ownServerShown(server)));
   const categoryCards = useMemo(() => inCategoryView ? visible.filter((card) => inCategory(card, category)) : visible, [inCategoryView, visible, category]);
   const sectioned = filter === "all" && !searching && category === null;
   const sections = useMemo(() => sectioned ? catalogSections(visible, activeApp, ranked.inline) : [], [sectioned, visible, activeApp, ranked]);
@@ -786,6 +781,7 @@ export function PluginsPanel({ paged = false }: { paged?: boolean } = {}) {
                 <div data-native-card="email" className={showEmail && !inCategoryView ? "contents" : "hidden"}><EmailCard refreshKey={cardsRefresh} onConnection={setEmailConnected} /></div>
                 <div data-native-card="icloudcalendar" className={showICloud && !inCategoryView ? "contents" : "hidden"}><ICloudCalendarCard refreshKey={cardsRefresh} onConnection={setICloudConnected} /></div>
                 <div data-native-card="postiz" className={postizHere ? "contents" : "hidden"}><PostizCard refreshKey={cardsRefresh} onConnection={setPostizConnected} /></div>
+                <div data-native-card="feishu" className={feishuHere ? "contents" : "hidden"}><FeishuCard refreshKey={cardsRefresh} onConnection={setFeishuConnected} /></div>
                 {tileWindow.render(renderTile)}
               </AppsSection>
               {signedOut.length > 0 && (

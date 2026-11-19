@@ -72,6 +72,7 @@ export const setAsideRegistryCopy = (name: string): boolean => /^(?:bots\.json\.
 
 export function excludedWorkspaceAuthPath(path: string): boolean {
   if (inSecretFolder(path)) return true;
+  if (/^feishu-[0-9a-f]{16}\.state\.json(?:$|\.\d+\.[0-9a-f-]+\.tmp$)/.test(path)) return true;
   if (/^command-allowlist\.json(?:$|\.\d+\.[0-9a-f-]+\.tmp$)/.test(path)) return true;
   // MCP sign-ins, in plain text or sealed under a key only this computer's credential store holds, and the copies set
   // aside: a sealed file another key wrote, a plain file that did not parse.
@@ -82,7 +83,7 @@ export function excludedWorkspaceAuthPath(path: string): boolean {
   if (/^remote-teammates\.json(?:$|\.\d+\.[0-9a-f-]+\.tmp$)/.test(path)) return true;
   // Saved website logins and their key never leave the computer they were saved on, nor does the key sealing webhook secrets
   // or the Grok Bot connector's key.
-  if (/^(?:logins\.json\.enc|member-secrets\.json\.enc|logins-key|webhook-key|grok-connector-key)(?:$|\.\d+\.[0-9a-f-]+\.tmp$)/.test(path)) return true;
+  if (/^(?:logins\.json\.enc|member-secrets\.json\.enc|logins-key|webhook-key|grok-connector-key|feishu\.json\.enc|feishu-key)(?:$|\.\d+\.[0-9a-f-]+\.tmp$)/.test(path)) return true;
   // A mailbox's sealed store and the key beside it: together they would restore its passwords in the clear.
   if (legacyMailboxCredentialPath(path)) return true;
   // The iCloud Calendar sign-in's sealed store and the key beside it, for the same reason: its app-specific password.
