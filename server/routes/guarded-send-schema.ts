@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { attachmentContextSchema } from "../messaging/attachment-context.ts";
 
 /** External interfaces (the Slack worker) opt in. `onBehalfOf`, advertised by /api/health as
  * capabilities.guardedOnBehalfOf, books the turn to that person; only this admin-scoped route reads it. `reaction`
@@ -12,6 +13,7 @@ export const guardedSendSchema = z.object({
   expectedActiveLeafId: z.string().regex(/^[\w-]+$/).nullable(),
   expectedApprovalMode: z.enum(["ask", "full"]).optional(),
   replyToId: z.string().optional(),
+  attachmentContext: attachmentContextSchema.optional(),
   onBehalfOf: z.object({
     email: z.string().trim().toLowerCase().max(254).pipe(z.email()).optional(),
     name: z.string().trim().min(1).max(120).optional(),
