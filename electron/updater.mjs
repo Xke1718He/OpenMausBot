@@ -231,7 +231,7 @@ export function attachUpdaterWindow(mainWindow) {
  * `given`: desktop-prefs.mjs's record, which keeps the automatic-updates switch. */
 export function startUpdater(signals = null, given = null) {
   prefs = given;
-  if (!app.isPackaged) {
+  if (!app.isPackaged || (process.platform === "linux" && typeof process.resourcesPath === "string" && existsSync(join(process.resourcesPath, "x11-compat", "release.json")))) {
     updaterCoordinator = null;
     setState({ status: "idle" });
     return;
