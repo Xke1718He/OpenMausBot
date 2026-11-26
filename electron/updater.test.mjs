@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
@@ -131,6 +131,16 @@ const settle = async () => {
 
 const releasedResources = process.resourcesPath;
 const releaseResources = (folder) => writeFileSync(join(folder, "app-update.yml"), "provider: github\n");
+
+it.skipIf(process.platform !== "linux")("keeps compatibility packages off the upstream update channel", async () => {
+  mkdirSync(join(fixture.home, "x11-compat"));
+  writeFileSync(join(fixture.home, "x11-compat", "release.json"), "{}");
+  const { updater, autoUpdater, handlers } = await load(() => true);
+  updater.startUpdater();
+  await handlers.get("update:check")(page(LOCAL).event);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+});
 
 beforeEach(() => {
   fixture.home = mkdtempSync(join(tmpdir(), "omb-updater-home-"));

@@ -299,7 +299,9 @@ export function attachUpdaterWindow(mainWindow) {
 
 // electron-builder 26 writes app-update.yml for every installer target, never for a `--dir` build.
 function releaseBuild() {
-  return app.isPackaged && existsSync(join(process.resourcesPath, "app-update.yml"));
+  if (!app.isPackaged) return false;
+  if (process.platform === "linux" && existsSync(join(process.resourcesPath, "x11-compat", "release.json"))) return false;
+  return existsSync(join(process.resourcesPath, "app-update.yml"));
 }
 
 /** `signals` (quietSignals): what tells a quiet moment; without them a downloaded update installs only on Restart or quit.
