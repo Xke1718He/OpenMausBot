@@ -74,6 +74,15 @@ and the guarded send are among the few routes it keeps
   both execution identifiers are explicitly nullable. Messages contain only
   the exact acknowledged user message through the selected active leaf,
   limited to 500 messages and 1 MiB, with screenshot pixels omitted.
+- Adding `&view=compact` keeps the same ownership checks across the entire
+  request, then returns only its source receipt, latest public activity and
+  terminal reply. Tool inputs and outputs are omitted; progress text is capped
+  at 1,000 characters and tool labels at 120, using the recorded short step
+  target when available. The final answer remains complete. The 500-message
+  limit applies to the full view; the 1 MiB check runs after projection.
+  A compact view can additionally report `failed` when the request's own latest
+  execution has a recorded unsuccessful outcome and is no longer running or
+  waiting. An uncertain outcome remains `untracked`.
 - `POST /api/bots/:botId/requests/:sendId/interrupt` requires the snapshot's
   `threadId`, `messageId`, `expectedActiveLeafId`, `expectedTurnId`, and
   `expectedExecutionId`. Persist these before sending: a retry must not bind

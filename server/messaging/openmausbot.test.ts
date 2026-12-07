@@ -76,9 +76,27 @@ describe("OpenMausBot messaging runtime", () => {
   });
   it("returns only a successful terminal reply from the request's snapshot", async () => {
     expect(await runtime(source).runtime.status("thread", "fixture-send-id-0001")).toEqual({ phase: "completed", text: "proven result" });
-    expect(await runtime({ ...source, phase: "untracked" }).runtime.status("thread", "fixture-send-id-0001")).toEqual({ phase: "failed" });
+    expect(await runtime({ ...source, phase: "untracked" }).runtime.status("thread", "fixture-send-id-0001")).toMatchObject({ phase: "waiting", activity: expect.stringContaining("同步异常") });
+    expect(await runtime({ ...source, phase: "failed" }).runtime.status("thread", "fixture-send-id-0001")).toEqual({ phase: "failed" });
     expect(await runtime({ ...source, phase: "waiting" }).runtime.status("thread", "fixture-send-id-0001")).toMatchObject({ phase: "waiting" });
-    expect(await runtime({ ...source, messages: [] }).runtime.status("thread", "fixture-send-id-0001")).toEqual({ phase: "failed" });
+    await expect(runtime({ ...source, messages: [] }).runtime.status("thread", "fixture-send-id-0001")).rejects.toMatchObject({ retryable: true });
+  });
+  it.each([413, 429, 502, 503])("keeps polling after a status lookup returns %s", async status => {
+    const fx = runtime({}, status);
+    await expect(fx.runtime.status("thread", "fixture-send-id-0001")).rejects.toMatchObject({ retryable: true });
+    expect(String(fx.fetcher.mock.calls[0]![0])).toContain("&view=compact");
+    fx.fetcher.mockResolvedValue(new Response(JSON.stringify(source)));
+    expect(await fx.runtime.status("thread", "fixture-send-id-0001")).toEqual({ phase: "completed", text: "proven result" });
+  });
+  it.each([401, 403, 404, 409])("reports a sync issue instead of task failure after %s", async status => {
+    expect(await runtime({}, status).runtime.status("thread", "fixture-send-id-0001")).toMatchObject({ phase: "waiting", activity: expect.stringContaining("同步异常") });
+  });
+  it("retries malformed status bodies and preserves explicit cancellation", async () => {
+    const fx = runtime({});
+    await expect(fx.runtime.status("thread", "fixture-send-id-0001")).rejects.toMatchObject({ retryable: true });
+    fx.fetcher.mockResolvedValue(new Response("temporary proxy response"));
+    await expect(fx.runtime.status("thread", "fixture-send-id-0001")).rejects.toMatchObject({ retryable: true });
+    expect(await runtime({ ...source, phase: "untracked", messages: [{ role: "user", kind: "text", requestCancelled: true }] }).runtime.status("thread", "fixture-send-id-0001")).toEqual({ phase: "stopped" });
   });
   it("exposes public text and tool names as activity without forwarding tool inputs or results", async () => {
     const working = { ...source, phase: "working", messages: [{ role: "bot", kind: "activity", tool: { name: "Read", input: { token: "private-token" }, result: "private-result" } }] };
