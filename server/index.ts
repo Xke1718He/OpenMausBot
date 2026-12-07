@@ -27,7 +27,8 @@ import { SharedComputerControl } from "./shared-computer-control.ts";
 import { STATUS_REPLY_TIMEOUT_MS } from "./runtime/status-reply.ts"; import { createCoordinator, sameTurnReturns, type ComposedTurn, type CoordinateBotsCall, type Coordinator, type HandoffOpener, type HandoffOptions, type HandoffView, type HostTurnResult } from "./coordinator.ts"; import { handoffReply } from "./runtime-coordinator.ts";
 import { queuedBehindPersonText, turnWaitedOnPerson, UnansweredApprovals } from "./waiting-on-person.ts";
 import { createPersonWaits } from "./host/person-waits.ts"; import { askToolName, createAskCards, settleRequestCard } from "./host/ask-cards.ts"; import { createQuestionRouting } from "./host/question-routing.ts"; import { besideBusy, workThreadFor } from "./host/work-thread.ts"; import { createHandedClose, keepHandedThread, reopenHandedThread, SYSTEM_STOP } from "./host/finished-work.ts"; import { leaveThreadPost, postToThread, threadWaitsOn, unreadThreadPosts } from "./host/thread-posts.ts"; import { anyCardLive, closedByStop, resumableCards as cardsWaitedOn } from "./host/resumable-cards.ts"; import { createMcpChat } from "./host/mcp-chat.ts"; import { isCardOwnerLive, isMcpSignInCard } from "./host/mcp-sign-in-cards.ts"; import { createConnectCardSettle } from "./host/connect-card-settle.ts";
-import { assertRequestTarget, requestConflict } from "./guarded-requests.ts"; import { buildGuardedRequestSnapshot, resumedReportAnchor, trackedRequestCompletion, type ReportAnchor } from "./host/direct-request-result.ts";
+import { assertRequestTarget, requestConflict } from "./guarded-requests.ts"; import { resumedReportAnchor, trackedRequestCompletion, type ReportAnchor } from "./host/direct-request-result.ts";
+import { createGuardedRequestSnapshot } from "./host/guarded-request-snapshot.ts";
 import { botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts"; import { failedTurnTool } from "../shared/failed-turn.ts";
 import { assistantTranscript, errorTranscript } from "../shared/client-cancel.ts"; import { PersonStops, stoppedTurnRow } from "./person-stops.ts"; import { LiveTurns } from "./live-turns.ts";
@@ -4522,11 +4523,7 @@ const roomPlans = createRoomPlanStore({ dataDir: DATA_DIR, redact: redactSecrets
 
 const DEFAULT_PAGE = 50;
 
-function guardedRequestSnapshot(botId: string, threadId: string, sendId: string, compact = false) {
-  if (!store.taskByThread(botId, threadId)) throw requestConflict("No such conversation for this bot");
-  return buildGuardedRequestSnapshot(store.messagesFor(threadId), store.activeLeaf(threadId), sendId,
-    () => ({ owner: directRequestOwners.get(threadId), busy: threadBusy(botId, threadId) }), () => directRootPending(threadId), compact);
-}
+const guardedRequestSnapshot = createGuardedRequestSnapshot({ store, ownerFor: (threadId) => directRequestOwners.get(threadId), threadBusy, directRootPending });
 
 function settleTrackedRequest(threadId: string, incoming: ReadonlySet<string> = new Set()): void {
   const owner = directRequestOwners.get(threadId);
