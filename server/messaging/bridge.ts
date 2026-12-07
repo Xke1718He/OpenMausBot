@@ -150,7 +150,14 @@ export class ChatBridge {
     } catch (error) {
       if (this.closed) throw new ChatRuntimeError("Connector is closing", true);
       if (job.control) { await this.applyControl(job); await this.present(job); return; }
-      if (!(error instanceof ChatRuntimeError) || error.retryable) throw error;
+      if (!(error instanceof ChatRuntimeError) || error.retryable) {
+        if (error instanceof ChatRuntimeError && (job.phase === "working" || job.phase === "waiting")) {
+          job.activity = "暂时无法获取任务进度，正在重试。";
+          this.state.save();
+          await this.present(job);
+        }
+        throw error;
+      }
       job.phase = "failed";
       job.attachmentFailure = error.attachmentFailure;
       this.state.save();
@@ -171,7 +178,7 @@ export class ChatBridge {
       job.noticed = job.phase;
       this.state.save();
     } else if (job.noticed !== job.phase) {
-      const text = job.phase === "waiting" ? "需要你在 OpenMausBot 中处理审批或补充信息。"
+      const text = job.phase === "waiting" ? job.activity ?? "需要你在 OpenMausBot 中处理审批或补充信息。"
         : job.phase === "failed" ? job.attachmentFailure ? attachmentFailureText(job.attachmentFailure) : "任务未能完成，请在 OpenMausBot 中查看。"
         : job.phase === "stopped" ? "任务已停止。" : "已收到，正在处理。";
       const link = job.threadId ? this.runtime.conversationUrl(job.threadId) : undefined;
@@ -240,7 +247,7 @@ export class ChatBridge {
     if (this.closed || !this.delivery.present || job.message.text === "/stop") return false;
     const view: ChatTaskView = { id: job.id, revision: job.cardRevision ?? 0, phase: download ? "downloading" : job.phase,
       title: job.message.text || (job.message.attachments ?? []).map(attachment => attachment.name).join("、"), elapsedSeconds: Math.max(0, Math.floor(((job.pausedAt ?? job.descriptionWaitAt ?? Date.now()) - job.at - (job.pausedMs ?? 0)) / 10_000) * 10),
-      detail: job.phase === "waiting" ? "需要在 OpenMausBot 中处理审批或补充信息。" : job.phase === "completed" ? "完整结果见下方回复。"
+      detail: job.phase === "waiting" ? job.activity ?? "需要在 OpenMausBot 中处理审批或补充信息。" : job.phase === "completed" ? "完整结果见下方回复。"
         : job.phase === "failed" ? job.attachmentFailure ? attachmentFailureText(job.attachmentFailure) : "任务未能完成，请在 OpenMausBot 中查看。" : job.phase === "awaiting_description" ? "附件已保存，请发送处理要求，或引用此附件说明要做什么。" : job.activity,
       ...(download ? { download } : {}), ...(job.threadId ? { url: this.runtime.conversationUrl(job.threadId) } : {}),
     };

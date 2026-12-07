@@ -109,9 +109,11 @@ export function attachmentFailureText(failure: AttachmentFailure): string {
 export class ChatRuntimeError extends Error {
   readonly retryable: boolean;
   readonly attachmentFailure?: AttachmentFailure;
-  constructor(message: string, retryable = false, attachmentFailure?: AttachmentFailure) {
+  readonly statusCode?: number;
+  constructor(message: string, retryable = false, attachmentFailure?: AttachmentFailure, statusCode?: number) {
     super(message);
     this.retryable = retryable;
     this.attachmentFailure = attachmentFailure;
+    this.statusCode = statusCode;
   }
 }

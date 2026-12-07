@@ -37,6 +37,36 @@ function cardFixture() {
 }
 
 describe("task cards and controls", () => {
+  it("keeps a failed status lookup alive across restart and delivers its eventual result once", async () => {
+    const fx = cardFixture();
+    fx.bridge.accept(message);
+    await fx.bridge.tick();
+    fx.runtime.status.mockRejectedValueOnce(new ChatRuntimeError("temporary lookup failure", true));
+    await fx.bridge.tick();
+    expect(fx.state.jobs[0]).toMatchObject({ phase: "working", retries: 1, activity: expect.stringContaining("正在重试") });
+    expect(fx.views.at(-1)).toMatchObject({ phase: "working", detail: expect.stringContaining("正在重试") });
+    await fx.bridge.close();
+    const state = new ChatState(fx.path, "fixture");
+    state.jobs[0]!.retryAt = 0;
+    fx.runtime.status.mockResolvedValue({ phase: "completed", text: "recovered answer" });
+    const bridge = new ChatBridge({ ...fx, state });
+    await bridge.tick();
+    await bridge.tick();
+    expect(state.jobs[0]).toMatchObject({ phase: "completed", deliveredParts: 1 });
+    expect(fx.replies.filter(reply => reply.text === "recovered answer")).toHaveLength(1);
+    expect(fx.runtime.send).toHaveBeenCalledTimes(1);
+  });
+  it("shows a request ownership problem as a sync issue while continuing to poll", async () => {
+    const fx = cardFixture();
+    fx.runtime.status.mockResolvedValue({ phase: "waiting", activity: "同步异常：请检查原任务归属。" });
+    fx.bridge.accept(message);
+    await fx.bridge.tick();
+    expect(fx.views.at(-1)).toMatchObject({ phase: "waiting", detail: "同步异常：请检查原任务归属。" });
+    expect(delivered(fx.state.jobs[0]!)).toBe(false);
+    fx.runtime.status.mockResolvedValue({ phase: "completed", text: "confirmed result" });
+    await fx.bridge.tick();
+    expect(fx.state.jobs[0]!.phase).toBe("completed");
+  });
   it("reports cumulative folder bytes after pause/restart without counting saved receipts twice", async () => {
     const fx = cardFixture();
     const files = [{ kind: "file" as const, key: "file_one", name: "one", sourcePath: "bag/one", bytes: 4 }, { kind: "file" as const, key: "file_two", name: "two", sourcePath: "bag/two", bytes: 6 }];

@@ -27,7 +27,7 @@ import { SharedComputerControl } from "./shared-computer-control.ts";
 import { STATUS_REPLY_TIMEOUT_MS } from "./runtime/status-reply.ts"; import { createCoordinator, sameTurnReturns, type ComposedTurn, type CoordinateBotsCall, type Coordinator, type HandoffOpener, type HandoffOptions, type HandoffView, type HostTurnResult } from "./coordinator.ts"; import { handoffReply } from "./runtime-coordinator.ts";
 import { queuedBehindPersonText, turnWaitedOnPerson, UnansweredApprovals } from "./waiting-on-person.ts";
 import { createPersonWaits } from "./host/person-waits.ts"; import { askToolName, createAskCards, settleRequestCard } from "./host/ask-cards.ts"; import { createQuestionRouting } from "./host/question-routing.ts"; import { besideBusy, workThreadFor } from "./host/work-thread.ts"; import { createHandedClose, keepHandedThread, reopenHandedThread, SYSTEM_STOP } from "./host/finished-work.ts"; import { leaveThreadPost, postToThread, threadWaitsOn, unreadThreadPosts } from "./host/thread-posts.ts"; import { anyCardLive, closedByStop, resumableCards as cardsWaitedOn } from "./host/resumable-cards.ts"; import { createMcpChat } from "./host/mcp-chat.ts"; import { isCardOwnerLive, isMcpSignInCard } from "./host/mcp-sign-in-cards.ts"; import { createConnectCardSettle } from "./host/connect-card-settle.ts";
-import { assertRequestTarget, guardedRequestPath, requestConflict, requestNeedsInput } from "./guarded-requests.ts";
+import { assertRequestTarget, compactRequestMessages, guardedRequestPath, requestConflict, requestNeedsInput } from "./guarded-requests.ts";
 import { botAvatarUrlFromStoredPath } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { failedTurnTool } from "../shared/failed-turn.ts";
@@ -4522,10 +4522,10 @@ store.onChange((change) => {
 
 const DEFAULT_PAGE = 50;
 
-function guardedRequestSnapshot(botId: string, threadId: string, sendId: string) {
+function guardedRequestSnapshot(botId: string, threadId: string, sendId: string, compact = false) {
   if (!store.taskByThread(botId, threadId)) throw requestConflict("No such conversation for this bot");
   const activeLeafId = store.activeLeaf(threadId);
-  const messages = guardedRequestPath(store.messagesFor(threadId), activeLeafId, sendId);
+  const messages = guardedRequestPath(store.messagesFor(threadId), activeLeafId, sendId, compact);
   const messageId = messages[0].id;
   const owner = directRequestOwners.get(threadId);
   const busy = threadBusy(botId, threadId);
@@ -4534,17 +4534,20 @@ function guardedRequestSnapshot(botId: string, threadId: string, sendId: string)
   const latestTurn = messages.findLast(message => message.turnId);
   const latestOutcome = messages.findLast(message => message.turnSucceeded !== undefined);
   // A restart keeps proven annotations, not an execution lease: unproven output or another live owner always requires the workspace.
-  const untracked = messages[0].requestCancelled || (owner && (owner.messageId !== messageId || owner.stopped)) ||
+  const foreign = messages[0].requestCancelled || (owner && (owner.messageId !== messageId || owner.stopped)) ||
     (busy && !owner) || messages.slice(1).some(message =>
-      (message.turnId || (message.role === "bot" && message.kind === "text")) && message.requestMessageId !== messageId) ||
+      (message.turnId || (message.role === "bot" && message.kind === "text")) && message.requestMessageId !== messageId);
+  const failed = compact && !foreign && !busy && !waiting && latestOutcome?.turnSucceeded === false && Boolean(latestOutcome.turnId) &&
+    latestOutcome.turnId === latestTurn?.turnId && (!owner || owner.turnId === latestTurn?.turnId);
+  const untracked = foreign ||
     (!busy && !waiting && (messages[0].requestPending !== false || !latestTerminal?.turnSucceeded || latestTurn?.turnId !== latestTerminal.turnId ||
       latestOutcome?.turnSucceeded !== true || (owner && owner.turnId !== latestTerminal.turnId)));
   const snapshot = {
     messageId, activeLeafId,
-    phase: untracked ? "untracked" : waiting ? "waiting" : busy ? "working" : "settled",
+    phase: failed ? "failed" : untracked ? "untracked" : waiting ? "waiting" : busy ? "working" : "settled",
     activeTurnId: busy ? owner?.turnId ?? null : null,
     executionId: owner?.generation ?? null,
-    messages: messages.map(slimMessage),
+    messages: compact ? compactRequestMessages(messages) : messages.map(slimMessage),
   };
   if (Buffer.byteLength(JSON.stringify(snapshot), "utf8") > 1024 * 1024) {
     throw Object.assign(new Error("Open this request in the workspace; its transcript exceeds the response limit"), { status: 413 });
@@ -13055,8 +13058,17 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
             save: () => saveTurnFile(internalCapability, from.id, vm, requestedPath, requestedName, Boolean(internalCapability.roomHandoffId), outsideReach),
             stillLive: () => internalCapabilityIsActive({ ...internalCapability, ...(vm ? { localVmTarget: vm } : {}) }) &&
               connectorThread(from.id, threadId) !== null && outsideReach.holds(),
-            publish: (saved) => { if (saved.fresh === undefined && mediaCards.shows(threadId, liveTurnByThread.get(threadId), saved.attachment.kind === "audio" ? undefined : saved.attachment.source)) return deleteAttachment(saved.attachment.path); store.appendMessage(threadId, attachedFileLine(saved.attachment, liveTurnByThread.get(threadId),
-              source.group ? { botId: from.id, name: from.name, color: from.color } : undefined)); handoffFiles.attached(internalCapability.roomHandoffId, saved.attachment, saved.bytes); },
+            publish: (saved) => {
+              const turnId = liveTurnByThread.get(threadId);
+              if (saved.fresh === undefined && mediaCards.shows(threadId, turnId, saved.attachment.kind === "audio" ? undefined : saved.attachment.source)) return deleteAttachment(saved.attachment.path);
+              const owner = directRequestOwners.get(threadId);
+              const requestMessageId = owner?.generations.has(internalCapability.generation) ? owner.messageId : undefined;
+              store.appendMessage(threadId, { ...attachedFileLine(saved.attachment, turnId,
+                source.group ? { botId: from.id, name: from.name, color: from.color } : undefined),
+                ...(requestMessageId ? { requestMessageId, turnId } : {}),
+              });
+              handoffFiles.attached(internalCapability.roomHandoffId, saved.attachment, saved.bytes);
+            },
             discard: (saved) => saved.fresh === undefined ? deleteAttachment(saved.attachment.path) : handoffFiles.drop(saved.fresh ? [saved.attachment.path] : []),
           });
           if (outcome.status === "limit") {
@@ -14451,7 +14463,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }).strict()).safeParse(body);
       if (!parsed.success) return json(res, 400, { error: "A pinned thread and exact request snapshot are required" });
       const threadId = parsed.data.threadId;
-      const snapshot = guardedRequestSnapshot(m[1], threadId, m[2]);
+      const snapshot = guardedRequestSnapshot(m[1], threadId, m[2], method !== "GET" || url.searchParams.get("view") === "compact");
       res.setHeader("cache-control", "private, no-store");
       if (method === "GET") return json(res, 200, snapshot);
       assertRequestTarget(snapshot, body);
@@ -14459,7 +14471,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (snapshot.phase === "untracked" || !owner || owner.messageId !== snapshot.messageId) {
         return json(res, 409, { error: "This continuation cannot be safely stopped from this interface", code: "guarded_request_untracked" });
       }
-      if (snapshot.phase === "settled") throw requestConflict("This request has already settled"); const notYours = runOwners.stopRefusal(threadId, runActor(auth)); if (notYours) return json(res, 403, { error: notYours, code: "stop_not_yours" });
+      if (snapshot.phase === "settled" || snapshot.phase === "failed") throw requestConflict("This request has already settled"); const notYours = runOwners.stopRefusal(threadId, runActor(auth)); if (notYours) return json(res, 403, { error: notYours, code: "stop_not_yours" });
       // No await between comparing the exact lease and revoking it.
       owner.stopped = true;
       handoffs.stoppedByPerson(threadId); personStops.stop(threadId, liveTurns.running(threadId), directTurnDispatchClaims.has(threadId), messageSender(auth));
