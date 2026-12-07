@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserBundlePaths, browserBundleSpec, CHROME_VERSION, SUPPORTED_BROWSER_TARGETS } from "../server/browser-bundle-release.ts";
@@ -9,7 +9,11 @@ import { BROWSER_LICENSE_FILES, archiveListingCommand, archiveMemberRefusal, bro
 
 const fixtures = [];
 function fixture() { const root = mkdtempSync(join(tmpdir(), "omb-browser-prepare-test-")); fixtures.push(root); return root; }
-afterEach(() => { vi.unstubAllGlobals(); for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+function fixtureAsset(bytes) {
+  return { asset: "fixture.zip", url: "https://invalid.example/fixture", bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
 
 describe("pinned desktop browser preparation", () => {
   it("pins the exact headless vendor archives for only shipped targets", () => {
@@ -113,7 +117,66 @@ describe("pinned desktop browser preparation", () => {
     writeFileSync(join(root, asset.asset), Buffer.alloc(bytes.length));
     fetch.mockResolvedValueOnce(new Response(Buffer.alloc(bytes.length)));
     await expect(releaseBytes(asset, root)).rejects.toThrow(/SHA-256/);
+    expect(fetch).toHaveBeenCalledTimes(2);
     expect(() => verifyAssetBytes(bytes.subarray(1), asset)).toThrow(/size/);
+  });
+
+  it("restarts an interrupted response and caches only the complete verified download", async () => {
+    vi.useFakeTimers();
+    const root = fixture(), bytes = Buffer.from("complete reviewed fixture"), asset = fixtureAsset(bytes);
+    let chunks = 0;
+    const interrupted = new ReadableStream({ pull(controller) {
+      if (chunks++ === 0) controller.enqueue(Buffer.from("partial"));
+      else controller.error(new TypeError("terminated", { cause: Object.assign(new Error("read ETIMEDOUT"), { code: "ETIMEDOUT" }) }));
+    } });
+    const fetch = vi.fn().mockResolvedValueOnce(new Response(interrupted)).mockResolvedValueOnce(new Response(bytes));
+    vi.stubGlobal("fetch", fetch);
+    const result = releaseBytes(asset, root);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(result).resolves.toEqual(bytes);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[0][1].signal).not.toBe(fetch.mock.calls[1][1].signal);
+    expect(readdirSync(root)).toEqual([asset.asset]);
+    expect(readFileSync(join(root, asset.asset))).toEqual(bytes);
+  });
+
+  it("retries temporary HTTP errors and cancels their response bodies", async () => {
+    vi.useFakeTimers();
+    const bytes = Buffer.from("reviewed fixture"), asset = fixtureAsset(bytes);
+    const unavailable = new Response("temporarily unavailable", { status: 503 });
+    const cancel = vi.spyOn(unavailable.body, "cancel");
+    const fetch = vi.fn().mockResolvedValueOnce(unavailable).mockResolvedValueOnce(new Response(bytes));
+    vi.stubGlobal("fetch", fetch);
+    const result = releaseBytes(asset);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(result).resolves.toEqual(bytes);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops after three network failures without publishing a cache entry", async () => {
+    vi.useFakeTimers();
+    const root = fixture(), asset = fixtureAsset(Buffer.from("reviewed fixture"));
+    const failure = new TypeError("terminated", { cause: new Error("read ETIMEDOUT") });
+    const fetch = vi.fn().mockRejectedValue(failure);
+    vi.stubGlobal("fetch", fetch);
+    const result = expect(releaseBytes(asset, root)).rejects.toMatchObject({ message: expect.stringContaining(`${asset.asset} after 3 attempts`), cause: failure });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await result;
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(existsSync(join(root, asset.asset))).toBe(false);
+  });
+
+  it("refuses permanent HTTP errors and oversized downloads without retries", async () => {
+    const root = fixture(), asset = fixtureAsset(Buffer.from("reviewed fixture"));
+    const fetch = vi.fn().mockResolvedValueOnce(new Response("missing", { status: 404 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(releaseBytes(asset, root)).rejects.toThrow(/HTTP 404/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fetch.mockResolvedValueOnce(new Response(Buffer.alloc(asset.bytes + 1)));
+    await expect(releaseBytes(asset, root)).rejects.toThrow(/exceeded its pinned size/);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(readdirSync(root)).toEqual([]);
   });
 
   it("detects modified, missing and unexpected resource files", () => {

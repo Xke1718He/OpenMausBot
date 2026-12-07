@@ -103,6 +103,35 @@ export function verifyBrowserBundle(directory, target) {
   return manifest;
 }
 
+async function downloadReleaseBytes(asset) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let failure;
+    try {
+      const response = await fetch(asset.url, { signal: AbortSignal.timeout(600_000), redirect: "follow" });
+      if (response.ok) {
+        const parts = [];
+        let size = 0;
+        for await (const part of response.body) {
+          size += part.length;
+          if (size > asset.bytes) throw new Error(`${asset.asset} exceeded its pinned size`);
+          parts.push(part);
+        }
+        return Buffer.concat(parts);
+      }
+      await response.body?.cancel().catch(() => {});
+      failure = new Error(`Could not download ${asset.asset}: HTTP ${response.status}`);
+      if (![408, 429, 500, 502, 503, 504].includes(response.status)) throw failure;
+    } catch (error) {
+      if (!(error instanceof TypeError) && !["TimeoutError", "AbortError"].includes(error?.name)) throw error;
+      failure = error;
+    }
+    if (attempt === 3) throw new Error(`Could not download ${asset.asset} after ${attempt} attempts: ${failure.message}`, { cause: failure });
+    const delay = 1_000 * 2 ** (attempt - 1);
+    console.warn(`Browser download ${asset.asset} attempt ${attempt}/3 failed: ${failure.message}; retrying in ${delay}ms`);
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+}
+
 export async function releaseBytes(asset, cacheDirectory) {
   const cached = cacheDirectory && join(cacheDirectory, asset.asset);
   if (cached && existsSync(cached)) {
@@ -115,16 +144,8 @@ export async function releaseBytes(asset, cacheDirectory) {
       rmSync(cached, { force: true });
     }
   }
-  const response = await fetch(asset.url, { signal: AbortSignal.timeout(600_000), redirect: "follow" });
-  if (!response.ok) throw new Error(`Could not download ${asset.asset}: HTTP ${response.status}`);
-  const parts = [];
-  let size = 0;
-  for await (const part of response.body) {
-    size += part.length;
-    if (size > asset.bytes) throw new Error(`${asset.asset} exceeded its pinned size`);
-    parts.push(part);
-  }
-  const bytes = Buffer.concat(parts);
+  console.log(`Downloading browser asset: ${asset.asset}`);
+  const bytes = await downloadReleaseBytes(asset);
   verifyAssetBytes(bytes, asset);
   if (cached) {
     mkdirSync(cacheDirectory, { recursive: true });
