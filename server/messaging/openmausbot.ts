@@ -7,7 +7,7 @@ import { ownedSendSnapshotSchema } from "./owned-send.ts";
 const id = z.string().regex(/^[\w-]+$/);
 const snapshotSchema = z.object({
   messageId: id, activeLeafId: id.nullable(), activeTurnId: z.string().nullable(), executionId: id.nullable(),
-  phase: z.enum(["working", "waiting", "settled", "untracked"]),
+  phase: z.enum(["working", "waiting", "settled", "untracked", "failed"]),
   messages: z.array(z.object({ role: z.string(), kind: z.string(), text: z.string().optional(), tool: z.object({ name: z.string(), ok: z.boolean().optional() }).optional(), turnTerminal: z.boolean().optional(), turnSucceeded: z.boolean().optional(), requestCancelled: z.boolean().optional() })),
 });
 
@@ -130,25 +130,37 @@ export class OpenMausBotChatRuntime implements ChatRuntime {
   }
 
   private snapshot(threadId: string, sendId: string) {
-    return this.request("GET", `/api/bots/${this.botId}/requests/${id.parse(sendId)}?threadId=${id.parse(threadId)}`).then(value => snapshotSchema.parse(value));
+    return this.request("GET", `/api/bots/${this.botId}/requests/${id.parse(sendId)}?threadId=${id.parse(threadId)}&view=compact`).then(value => snapshotSchema.parse(value));
   }
 
   async status(threadId: string, sendId: string) {
-    const snapshot = await this.snapshot(threadId, sendId);
-    if (snapshot.phase === "untracked") return { phase: snapshot.messages[0]?.requestCancelled ? "stopped" as const : "failed" as const };
+    let snapshot: z.infer<typeof snapshotSchema>;
+    try { snapshot = await this.snapshot(threadId, sendId); }
+    catch (error) {
+      if (error instanceof ChatRuntimeError && [401, 403, 404, 409].includes(error.statusCode ?? 0)) {
+        return { phase: "waiting" as const, activity: "同步异常：请在 OpenMausBot 中检查连接权限和原任务，确认后会继续同步。" };
+      }
+      throw new ChatRuntimeError("暂时无法获取任务进度，正在重试。", true);
+    }
+    if (snapshot.phase === "untracked") return snapshot.messages[0]?.requestCancelled
+      ? { phase: "stopped" as const }
+      : { phase: "waiting" as const, activity: "同步异常：暂时无法确认原任务归属，请在 OpenMausBot 中查看。" };
+    if (snapshot.phase === "failed") return { phase: "failed" as const };
+    if (snapshot.phase === "waiting") return { phase: "waiting" as const };
     if (snapshot.phase !== "settled") {
       const latest = snapshot.messages.findLast(message => message.role === "bot" && (message.kind === "text" && message.text || message.kind === "activity" && message.tool));
       const activity = latest?.kind === "text" ? latest.text?.slice(-1000) : latest?.tool ? `${latest.tool.ok === undefined ? "正在执行" : latest.tool.ok ? "已完成" : "执行失败"}：${latest.tool.name.slice(0, 120)}` : undefined;
       return { phase: snapshot.phase, ...(activity ? { activity } : {}) };
     }
     const reply = snapshot.messages.findLast(message => message.role === "bot" && message.kind === "text" && message.turnTerminal && message.turnSucceeded);
-    return reply ? { phase: "completed" as const, text: reply.text } : { phase: "failed" as const };
+    if (!reply) throw new ChatRuntimeError("任务结果尚未确认，正在重新获取。", true);
+    return { phase: "completed" as const, text: reply.text };
   }
 
   async stop(threadId: string, sendId: string): Promise<void> {
     const snapshot = await this.snapshot(threadId, sendId);
     if (snapshot.phase === "untracked") throw new ChatRuntimeError("The request no longer owns this execution");
-    if (snapshot.phase === "settled") throw new ChatRuntimeError("The request already ended");
+    if (snapshot.phase === "settled" || snapshot.phase === "failed") throw new ChatRuntimeError("The request already ended");
     await this.request("POST", `/api/bots/${this.botId}/requests/${id.parse(sendId)}/interrupt`, {
       threadId, messageId: snapshot.messageId, expectedActiveLeafId: snapshot.activeLeafId,
       expectedTurnId: snapshot.activeTurnId, expectedExecutionId: snapshot.executionId,
@@ -173,7 +185,7 @@ export class OpenMausBotChatRuntime implements ChatRuntime {
       const code = z.object({ code: z.string().optional() }).safeParse(result);
       const retryable = response.status >= 500 || response.status === 429 ||
         response.status === 409 && code.success && code.data.code === "guarded_busy";
-      throw new ChatRuntimeError(`OpenMausBot refused the messaging request (${response.status})`, retryable);
+      throw new ChatRuntimeError(`OpenMausBot refused the messaging request (${response.status})`, retryable, undefined, response.status);
     }
     return result;
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { WireMessage } from "../shared/wire.ts";
-import { assertRequestTarget, guardedRequestPath, requestNeedsInput, requestSourceForCard } from "./guarded-requests.ts";
+import { assertRequestTarget, compactRequestMessages, guardedRequestPath, requestNeedsInput, requestSourceForCard } from "./guarded-requests.ts";
 
 const source: WireMessage = { id: "source", role: "user", kind: "text", text: "request", at: 1, parentId: null, sendId: "fixture-send-id-1234" };
 const reply: WireMessage = { id: "reply", role: "bot", kind: "text", text: "reply", at: 2, parentId: source.id,
@@ -42,6 +42,25 @@ describe("guarded request ancestry", () => {
     const messages = [source];
     for (let i = 0; i < 500; i++) messages.push({ ...reply, id: `reply-${i}`, parentId: messages.at(-1)!.id });
     expect(() => path(messages)).toThrow(/response limit/);
+  });
+  it("checks the entire ancestry before compacting long runs and still rejects detached branches", () => {
+    const messages = [source];
+    for (let i = 0; i < 550; i++) messages.push({ ...reply, id: `reply-${i}`, parentId: messages.at(-1)!.id,
+      kind: "activity", turnTerminal: undefined, tool: { name: "Bash", step: { activity: "command", target: "analyse.py" }, input: "private-input".repeat(1000), output: "private-output".repeat(1000), ok: i !== 100 } });
+    const verified = guardedRequestPath(messages, messages.at(-1)!.id, source.sendId!, true);
+    const compact = compactRequestMessages(verified);
+    expect(compact.map(message => message.id)).toEqual([source.id, "reply-549"]);
+    expect(compact[1]?.tool).toEqual({ name: "analyse.py", ok: true });
+    expect(JSON.stringify(compact)).not.toMatch(/private-input|private-output/);
+    expect(() => guardedRequestPath([...messages, { ...reply, id: "detached", parentId: messages[200]!.id }], messages.at(-1)!.id, source.sendId!, true)).toThrow();
+  });
+  it("keeps the full terminal answer and the actual latest activity in order", () => {
+    const terminal = { ...reply, text: "长答案".repeat(2000), turnSucceeded: true };
+    const activity = { ...reply, id: "later-tool", parentId: reply.id, kind: "activity" as const, turnTerminal: undefined, text: undefined, tool: { name: "Read" } };
+    const compact = compactRequestMessages([source, terminal, activity]);
+    expect(compact[1]?.text).toBe(terminal.text);
+    expect(compact.at(-1)?.id).toBe(activity.id);
+    expect(compactRequestMessages([source, { ...reply, turnTerminal: undefined, text: "x".repeat(5000) }])[1]?.text).toHaveLength(1000);
   });
   it("binds a reviewed card to its own original ancestor, not a newer human turn", () => {
     const card: WireMessage = { ...reply, id: "card", kind: "options" };

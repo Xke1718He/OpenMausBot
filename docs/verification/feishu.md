@@ -111,6 +111,24 @@ and paused cards do not retain a running rate. Tool arguments,
 results and internal reasoning are not copied into status cards. Complete
 answers retain their existing rich-text formatting below the status card.
 
+Polling uses the existing request API's compact view: ownership is checked
+before selecting progress and the complete terminal answer. Tool inputs,
+outputs and accumulated history do not cross to the connector. Attaching a
+report retains the originating request and execution identifiers.
+Transient lookup failures retain the job and use the existing retry backoff;
+the card reports that progress is temporarily unavailable. Missing access or
+uncertain request ownership shows a sync issue and keeps polling without
+forwarding unverified output. Only a proven failed execution marks processing
+failed. Successful delivery still uses the saved part receipts and stable
+message identifiers, including after connector restart.
+
+Run `pnpm exec vitest run server/feishu/progress.e2e.test.ts` for the isolated
+long-run, lookup recovery, connector restart, report attachment, execution
+failure and exact Stop checks. Its fake provider emits over 500 large tool
+records while a loopback Feishu stand-in receives the eventual answer. The
+fixture saves `.feishu-progress.json` evidence beside its persistent server
+log and never accesses the person's running app or real Feishu account.
+
 In the developer console, enable **Events & Callbacks → Callback Configuration
 → `card.action.trigger`** using the existing long connection. No public
 callback URL is needed. The app must also be able to update its own messages

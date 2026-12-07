@@ -1,5 +1,5 @@
 import type { WireMessage as Message } from "../../shared/wire.ts";
-import { guardedRequestPath, requestNeedsInput } from "../guarded-requests.ts";
+import { compactRequestMessages, guardedRequestPath, requestNeedsInput } from "../guarded-requests.ts";
 import { slimMessage } from "./message-pages.ts";
 
 export type ReportAnchor = Readonly<{ nodeId: string; messageId: string }>;
@@ -13,9 +13,9 @@ export function resumedReportAnchor(activePath: Message[], nodeId: string, messa
 export function buildGuardedRequestSnapshot(
   transcript: Message[], activeLeafId: string | null, sendId: string, current: () => {
     owner?: RequestTurn & { generation: string }; busy: boolean;
-  }, pending: () => boolean,
+  }, pending: () => boolean, compact = false,
 ) {
-  const messages = guardedRequestPath(transcript, activeLeafId, sendId);
+  const messages = guardedRequestPath(transcript, activeLeafId, sendId, compact);
   const { owner, busy } = current();
   const messageId = messages[0].id;
   const waiting = messages.some(requestNeedsInput) || pending();
@@ -23,17 +23,20 @@ export function buildGuardedRequestSnapshot(
   const latestTurn = messages.findLast(message => message.turnId);
   const latestOutcome = messages.findLast(message => message.turnSucceeded !== undefined);
   // A restart keeps proven annotations, not an execution lease: unproven output or another live owner always requires the workspace.
-  const untracked = messages[0].requestCancelled || (owner && (owner.messageId !== messageId || owner.stopped)) ||
+  const foreign = messages[0].requestCancelled || (owner && (owner.messageId !== messageId || owner.stopped)) ||
     (busy && !owner) || messages.slice(1).some(message =>
-      (message.turnId || (message.role === "bot" && message.kind === "text")) && message.requestMessageId !== messageId) ||
+      (message.turnId || (message.role === "bot" && message.kind === "text")) && message.requestMessageId !== messageId);
+  const failed = compact && !foreign && !busy && !waiting && latestOutcome?.turnSucceeded === false && Boolean(latestOutcome.turnId) &&
+    latestOutcome.turnId === latestTurn?.turnId && (!owner || owner.turnId === latestTurn?.turnId);
+  const untracked = foreign ||
     (!busy && !waiting && (messages[0].requestPending !== false || !latestTerminal?.turnSucceeded || latestTurn?.turnId !== latestTerminal.turnId ||
       latestOutcome?.turnSucceeded !== true || (owner && owner.turnId !== latestTerminal.turnId)));
   const snapshot = {
     messageId, activeLeafId,
-    phase: untracked ? "untracked" : waiting ? "waiting" : busy ? "working" : "settled",
+    phase: failed ? "failed" : untracked ? "untracked" : waiting ? "waiting" : busy ? "working" : "settled",
     activeTurnId: busy ? owner?.turnId ?? null : null,
     executionId: owner?.generation ?? null,
-    messages: messages.map(slimMessage),
+    messages: compact ? compactRequestMessages(messages) : messages.map(slimMessage),
   };
   if (Buffer.byteLength(JSON.stringify(snapshot), "utf8") > 1024 * 1024) {
     throw Object.assign(new Error("Open this request in the workspace; its transcript exceeds the response limit"), { status: 413 });

@@ -15,7 +15,7 @@ export function assertRequestTarget(
 }
 
 /** Never infer ownership from timestamps or the latest assistant text. */
-export function guardedRequestPath(messages: Message[], activeLeafId: string | null, sendId: string): Message[] {
+export function guardedRequestPath(messages: Message[], activeLeafId: string | null, sendId: string, compact = false): Message[] {
   const sources = messages.filter(message => message.sendId === sendId);
   const source = sources[0];
   if (sources.length !== 1 || !source || source.role !== "user" || source.kind !== "text" || source.steered || source.peerAsk) {
@@ -30,16 +30,32 @@ export function guardedRequestPath(messages: Message[], activeLeafId: string | n
     seen.add(id);
     const message = byId.get(id);
     if (!message) throw requestConflict();
-    path.unshift(message);
+    path.push(message);
     if (message.id === source.id) break;
-    if (path.length >= 500) throw Object.assign(new Error("Open this request in the workspace; its transcript exceeds the response limit"), { status: 413 });
+    if (!compact && path.length >= 500) throw Object.assign(new Error("Open this request in the workspace; its transcript exceeds the response limit"), { status: 413 });
     id = message.parentId ?? null;
   }
+  path.reverse();
   if (path[0]?.id !== source.id || path.slice(1).some(message => message.role === "user")) throw requestConflict();
   // An abandoned sibling can hold a detached result or approval that must never answer the current branch.
   const ancestors = new Set(path.map(message => message.id));
   if (messages.some(message => message.parentId && ancestors.has(message.parentId) && !seen.has(message.id))) throw requestConflict();
   return path;
+}
+
+export function compactRequestMessages(messages: Message[]) {
+  const latest = messages.findLast(message => message.role === "bot" &&
+    (message.kind === "text" && message.text || message.kind === "activity" && message.tool));
+  const terminal = messages.findLast(message => message.role === "bot" && message.kind === "text" && message.turnTerminal);
+  const selected = new Set([messages[0], latest, terminal]);
+  return messages.filter(message => selected.has(message)).map(message => ({
+    id: message.id, role: message.role, kind: message.kind,
+    requestMessageId: message.requestMessageId, turnId: message.turnId,
+    requestCancelled: message.requestCancelled,
+    turnTerminal: message.turnTerminal, turnSucceeded: message.turnSucceeded,
+    ...(message.role === "bot" && message.kind === "text" ? { text: message.turnTerminal ? message.text : message.text?.slice(-1000) } : {}),
+    ...(message.tool ? { tool: { name: (message.tool.step?.target || message.tool.name).slice(0, 120), ok: message.tool.ok } } : {}),
+  }));
 }
 
 /** Used only for an explicit control-plane card, never the latest user. */
