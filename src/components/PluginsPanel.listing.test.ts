@@ -59,6 +59,7 @@ vi.mock("./PostizCard", () => ({ PostizCard: () => null }));
 vi.mock("./GoogleCard", () => ({ GOOGLE_CARD_SEARCH: "google gmail calendar drive", GoogleCard: () => null }));
 vi.mock("./EmailCard", () => ({ EmailCard: () => null }));
 vi.mock("./ICloudCalendarCard", () => ({ ICloudCalendarCard: () => null }));
+vi.mock("./FeishuCard", () => ({ FeishuCard: () => null }));
 vi.mock("./Avatar", () => ({ BotAvatar: () => null }));
 
 const { PluginsPanel } = await import("./PluginsPanel");
