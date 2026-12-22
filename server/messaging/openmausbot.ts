@@ -3,11 +3,13 @@ import { ChatRuntimeError, type ChatAttachment, type ChatDownloadedAttachment, t
 import { Readable } from "node:stream";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import { ownedSendSnapshotSchema } from "./owned-send.ts";
+import { taskProgressSchema } from "./task-progress.ts";
 
 const id = z.string().regex(/^[\w-]+$/);
 const snapshotSchema = z.object({
   messageId: id, activeLeafId: id.nullable(), activeTurnId: z.string().nullable(), executionId: id.nullable(),
   phase: z.enum(["working", "waiting", "settled", "untracked", "failed"]),
+  progress: taskProgressSchema.optional(),
   messages: z.array(z.object({ role: z.string(), kind: z.string(), text: z.string().optional(), tool: z.object({ name: z.string(), ok: z.boolean().optional() }).optional(), turnTerminal: z.boolean().optional(), turnSucceeded: z.boolean().optional(), requestCancelled: z.boolean().optional() })),
 });
 
@@ -145,16 +147,17 @@ export class OpenMausBotChatRuntime implements ChatRuntime {
     if (snapshot.phase === "untracked") return snapshot.messages[0]?.requestCancelled
       ? { phase: "stopped" as const }
       : { phase: "waiting" as const, activity: "同步异常：暂时无法确认原任务归属，请在 OpenMausBot 中查看。" };
-    if (snapshot.phase === "failed") return { phase: "failed" as const };
-    if (snapshot.phase === "waiting") return { phase: "waiting" as const };
+    const progress = snapshot.progress ? { progress: snapshot.progress } : {};
+    if (snapshot.phase === "failed") return { phase: "failed" as const, ...progress };
+    if (snapshot.phase === "waiting") return { phase: "waiting" as const, ...progress };
     if (snapshot.phase !== "settled") {
       const latest = snapshot.messages.findLast(message => message.role === "bot" && (message.kind === "text" && message.text || message.kind === "activity" && message.tool));
-      const activity = latest?.kind === "text" ? latest.text?.slice(-1000) : latest?.tool ? `${latest.tool.ok === undefined ? "正在执行" : latest.tool.ok ? "已完成" : "执行失败"}：${latest.tool.name.slice(0, 120)}` : undefined;
-      return { phase: snapshot.phase, ...(activity ? { activity } : {}) };
+      const activity = latest?.kind === "text" ? latest.text?.slice(-1000) : !snapshot.progress && latest?.tool ? `${latest.tool.ok === undefined ? "正在执行" : latest.tool.ok ? "已完成" : "执行失败"}：${latest.tool.name.slice(0, 120)}` : undefined;
+      return { phase: snapshot.phase, ...progress, ...(activity ? { activity } : {}) };
     }
     const reply = snapshot.messages.findLast(message => message.role === "bot" && message.kind === "text" && message.turnTerminal && message.turnSucceeded);
     if (!reply) throw new ChatRuntimeError("任务结果尚未确认，正在重新获取。", true);
-    return { phase: "completed" as const, text: reply.text };
+    return { phase: "completed" as const, text: reply.text, ...progress };
   }
 
   async stop(threadId: string, sendId: string): Promise<void> {

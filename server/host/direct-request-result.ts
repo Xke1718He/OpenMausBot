@@ -1,6 +1,7 @@
 import type { WireMessage as Message } from "../../shared/wire.ts";
 import { compactRequestMessages, guardedRequestPath, requestNeedsInput } from "../guarded-requests.ts";
 import { slimMessage } from "./message-pages.ts";
+import { requestProgress } from "../messaging/task-progress.ts";
 
 export type ReportAnchor = Readonly<{ nodeId: string; messageId: string }>;
 type RequestTurn = { messageId?: string; turnId: string | null; stopped?: boolean; reportAnchor?: ReportAnchor };
@@ -36,6 +37,7 @@ export function buildGuardedRequestSnapshot(
     phase: failed ? "failed" : untracked ? "untracked" : waiting ? "waiting" : busy ? "working" : "settled",
     activeTurnId: busy ? owner?.turnId ?? null : null,
     executionId: owner?.generation ?? null,
+    ...(compact && (failed || !untracked) ? { progress: requestProgress(messages) } : {}),
     messages: compact ? compactRequestMessages(messages) : messages.map(slimMessage),
   };
   if (Buffer.byteLength(JSON.stringify(snapshot), "utf8") > 1024 * 1024) {

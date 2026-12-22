@@ -1,5 +1,6 @@
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
 import type { Readable } from "node:stream";
+import type { TaskProgress } from "./task-progress.ts";
 
 export interface ChatAttachment {
   kind: "file" | "image" | "folder";
@@ -63,6 +64,7 @@ export interface ChatTaskView {
   phase: RunPhase | "queued" | "downloading" | "submitting" | "paused" | "awaiting_description";
   title: string;
   detail?: string;
+  progress?: TaskProgress;
   elapsedSeconds: number;
   download?: { name: string; received: number; total?: number; index: number; count: number; bytesPerSecond?: number; etaSeconds?: number; overall?: { received: number; total?: number } };
   url?: string;
@@ -75,7 +77,7 @@ export interface ChatRuntime {
   prepare(threadId: string): Promise<{ activeLeafId: string | null; approvalMode: ApprovalMode }>;
   checkpoint?(threadId: string, sendId: string): Promise<{ activeLeafId: string | null; approvalMode: ApprovalMode }>;
   send(threadId: string, sendId: string, text: string, leaf: string | null, approvalMode?: ApprovalMode, attachmentContext?: { directory?: string }): Promise<void>;
-  status(threadId: string, sendId: string): Promise<{ phase: RunPhase; text?: string; activity?: string }>;
+  status(threadId: string, sendId: string): Promise<{ phase: RunPhase; text?: string; activity?: string; progress?: TaskProgress }>;
   stop(threadId: string, sendId: string): Promise<void>;
   conversationUrl(threadId: string): string | undefined;
 }

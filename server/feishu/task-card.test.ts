@@ -15,7 +15,7 @@ it("uses shared Card 2.0 with controls bound to a task and revision, and removes
   expect(buttons(feishuTaskCard({ ...view, phase: "paused" }))[0]!.behaviors?.[0]?.value).toMatchObject({ action: "resume" });
   expect(buttons(feishuTaskCard({ ...view, phase: "completed" }))).toHaveLength(0);
   const awaiting = feishuTaskCard({ ...view, phase: "awaiting_description" });
-  expect(awaiting.header.title.content).toBe("等待处理要求");
+  expect(awaiting.header?.title.content).toBe("等待处理要求");
   expect(buttons(awaiting).map(button => button.behaviors?.[0]?.value)).toEqual([{ jobId: view.id, revision: 2, action: "stop" }]);
 });
 
@@ -49,4 +49,31 @@ it("formats download speed and remaining time without showing stale metrics on p
   expect(JSON.stringify(feishuTaskCard({ ...view, download: { ...download, total: undefined, bytesPerSecond: 5120, etaSeconds: undefined } }))).toContain("当前速率 5.0 KB/s");
   expect(JSON.stringify(feishuTaskCard({ ...view, download: { ...download, bytesPerSecond: 0, etaSeconds: undefined } }))).toContain("当前速率 0 B/s");
   expect(JSON.stringify(feishuTaskCard({ ...view, phase: "paused" }))).not.toContain("当前速率");
+});
+
+it("expands a chronological timeline with controls outside and folds it to one summary on success", () => {
+  const progress: ChatTaskView["progress"] = { total: 3, steps: [
+    { label: "读取文件 · README.md", status: "success" },
+    { label: "执行命令 · pnpm build", status: "failed" },
+    { label: "执行命令 · pnpm test", status: "running" },
+  ] };
+  const working = feishuTaskCard({ ...view, progress, title: "<at id=all>", detail: "Checking <at id=all>" });
+  const panel = working.body.elements[0]!;
+  expect(panel).toMatchObject({ tag: "collapsible_panel", expanded: true, header: { title: { content: "任务进行中 · 32 秒 · 3 个步骤" } } });
+  const text = JSON.stringify(panel);
+  expect(text).toMatch(/README.md.*已完成.*pnpm build.*失败.*pnpm test.*执行中.*Checking/);
+  expect(text).not.toMatch(/<at|"button"/);
+  expect(buttons(working)).toHaveLength(2);
+  const completed = feishuTaskCard({ ...view, elapsedSeconds: 83, phase: "completed", progress: { ...progress, steps: progress.steps.map(step => ({ ...step, status: "success" })) } });
+  expect(completed.body.elements).toHaveLength(1);
+  expect(completed.body.elements[0]).toMatchObject({ tag: "collapsible_panel", expanded: false, header: { title: { content: "任务已完成 · 1 分 23 秒 · 3 个步骤" } } });
+  expect(JSON.stringify(completed)).toContain("pnpm test");
+  expect(buttons(completed)).toHaveLength(0);
+});
+
+it.each(["failed", "waiting"] as const)("keeps %s guidance outside the expanded panel", phase => {
+  const card = feishuTaskCard({ ...view, phase, progress: { total: 0, steps: [] }, detail: "请在会话中查看", url: "https://example.test" });
+  expect(card.body.elements[0]).toMatchObject({ tag: "collapsible_panel", expanded: true });
+  expect(card.body.elements[1]).toMatchObject({ tag: "markdown", content: "请在会话中查看" });
+  expect(buttons(card).at(-1)?.behaviors?.[0]?.type).toBe("open_url");
 });

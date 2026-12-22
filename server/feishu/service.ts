@@ -1,11 +1,23 @@
-import type { FeishuConnectionInput, FeishuConnectionStatus } from "../../shared/feishu.ts";
+import { randomUUID } from "node:crypto";
+import type { FeishuConnectionInput, FeishuConnectionList, FeishuConnectionStatus } from "../../shared/feishu.ts";
 import type { SessionRegistry } from "../sessions.ts";
 import { FeishuConnectionStore, connectionInputSchema, type FeishuConnectionRecord } from "./connection-store.ts";
 import type { FeishuConnectionPhase, RunningFeishuConnection } from "./managed.ts";
 
 export class FeishuServiceError extends Error {
-  readonly code: "busy" | "blocked" | "configuration" | "connection";
+  readonly code: "busy" | "blocked" | "configuration" | "connection" | "duplicate" | "missing";
   constructor(code: FeishuServiceError["code"]) { super("Feishu connection could not be updated"); this.code = code; }
+}
+
+interface Connection {
+  record: FeishuConnectionRecord;
+  phase: FeishuConnectionPhase;
+  running?: RunningFeishuConnection;
+  generation: number;
+}
+
+function connection(record: FeishuConnectionRecord): Connection {
+  return { record, phase: "connecting", generation: 0 };
 }
 
 export function createFeishuService(deps: {
@@ -14,77 +26,131 @@ export function createFeishuService(deps: {
   enabled(): boolean;
   start(record: FeishuConnectionRecord, onState: (state: FeishuConnectionPhase) => void): Promise<RunningFeishuConnection>;
 }) {
-  let saved: FeishuConnectionRecord | null = null;
-  let phase: FeishuConnectionPhase = "not-connected";
-  let running: RunningFeishuConnection | undefined;
-  let busy = false;
+  let entries = new Map<string, Connection>();
+  const pending = new Map<string, FeishuConnectionRecord>();
+  let unreadable = false;
   let closed = false;
-  try { saved = deps.store.read(); if (saved) phase = "connecting"; } catch { phase = "error"; }
+  try {
+    for (const record of deps.store.read()) entries.set(record.id, connection(record));
+  } catch { unreadable = true; }
 
-  const status = (): FeishuConnectionStatus => ({
-    state: !deps.enabled() ? "blocked" : saved && !deps.sessions.isLive(saved.sessionId) ? "error" : phase,
-    saved: saved !== null, configuration: saved ? { ...saved.configuration } : null,
-  });
-  const stop = async () => { const previous = running; running = undefined; await previous?.close(); };
-  const start = async (record: FeishuConnectionRecord) => {
-    if (closed || !deps.enabled() || !deps.sessions.isLive(record.sessionId)) throw new FeishuServiceError("blocked");
-    await stop();
-    phase = "connecting";
-    running = await deps.start(record, next => { if (!closed) phase = next; });
-    if (closed) await stop();
+  const list = (): FeishuConnectionList => {
+    const enabled = deps.enabled();
+    const connections: FeishuConnectionList["connections"] = Array.from(entries.values(), ({ record, phase }) => ({
+      id: record.id, configuration: record.configuration,
+      state: !enabled ? "blocked" : !deps.sessions.isLive(record.sessionId) ? "error" : phase,
+    }));
+    const state = !enabled ? "blocked" : unreadable ? "error" : connections.some(item => item.state === "connected") ? "connected"
+      : connections[0]?.state ?? "not-connected";
+    return { state, connections };
   };
-  const exclusive = async <T>(action: () => Promise<T>): Promise<T> => {
-    if (busy) throw new FeishuServiceError("busy");
-    busy = true;
-    try { return await action(); } finally { busy = false; }
+  const status = (): FeishuConnectionStatus => {
+    const { state, connections } = list();
+    const first = connections[0];
+    return { state: first?.state ?? state, saved: Boolean(first), configuration: first?.configuration ?? null };
+  };
+  const stop = async (entry: Connection) => {
+    entry.generation++;
+    const previous = entry.running;
+    entry.running = undefined;
+    await previous?.close();
+  };
+  const start = async (entry: Connection) => {
+    if (closed || !deps.enabled() || !deps.sessions.isLive(entry.record.sessionId)) throw new FeishuServiceError("blocked");
+    const generation = ++entry.generation;
+    entry.phase = "connecting";
+    entry.running = await deps.start(entry.record, next => {
+      if (!closed && generation === entry.generation) entry.phase = next;
+    });
+    if (closed) { await stop(entry); throw new FeishuServiceError("blocked"); }
+  };
+  const restore = async (entry: Connection) => {
+    if (closed || !deps.enabled()) return;
+    try { await start(entry); } catch { entry.phase = "error"; }
+  };
+  const persist = (id: string, replacement?: Connection) => {
+    const next = new Map(entries);
+    if (replacement) next.set(id, replacement);
+    else next.delete(id);
+    deps.store.write(Array.from(next.values(), entry => entry.record));
+    entries = next;
+  };
+  const target = (id: string) => {
+    if (pending.has(id)) throw new FeishuServiceError("busy");
+    const entry = entries.get(id);
+    if (!entry) throw new FeishuServiceError("missing");
+    return entry;
   };
 
   return {
-    status,
+    status, list,
+    singleId(): string | undefined {
+      if (entries.size > 1 || pending.size) throw new FeishuServiceError("busy");
+      return entries.keys().next().value;
+    },
     async restore(): Promise<void> {
-      if (!saved || !deps.enabled()) return;
-      await exclusive(async () => { try { await start(saved!); } catch { phase = "error"; } });
+      await Promise.all(Array.from(entries.values(), async entry => {
+        const { id } = entry.record;
+        if (pending.has(id) || entry.running) return;
+        pending.set(id, entry.record);
+        try { await restore(entry); } finally { pending.delete(id); }
+      }));
     },
-    connect(input: FeishuConnectionInput, owner: { email?: string; userId?: string }): Promise<FeishuConnectionStatus> {
-      return exclusive(async () => {
-        if (!deps.enabled() || closed) throw new FeishuServiceError("blocked");
-        const parsed = connectionInputSchema.safeParse(input);
-        if (!parsed.success) throw new FeishuServiceError("configuration");
-        const { appSecret, ...configuration } = parsed.data;
-        const secret = appSecret || (saved?.configuration.appId === configuration.appId && saved.configuration.domain === configuration.domain ? saved.appSecret : "");
-        if (!secret) throw new FeishuServiceError("configuration");
-        const same = saved && saved.configuration.appId === configuration.appId && saved.configuration.botId === configuration.botId && saved.configuration.domain === configuration.domain && deps.sessions.isLive(saved.sessionId);
-        const issued = same ? { token: saved!.token, session: { id: saved!.sessionId } } : deps.sessions.issue({ label: "Feishu connector", scopes: ["admin", "client"], ...owner });
-        const next: FeishuConnectionRecord = { configuration, appSecret: secret, token: issued.token, sessionId: issued.session.id };
-        try {
-          await start(next);
-          if (closed) throw new FeishuServiceError("blocked");
-          deps.store.write(next);
-          if (saved && saved.sessionId !== next.sessionId) deps.sessions.revoke(saved.sessionId);
-          saved = next;
-          return status();
-        } catch {
-          await stop();
-          if (!same) deps.sessions.revoke(next.sessionId);
-          phase = "error";
-          throw new FeishuServiceError("connection");
+    async connect(input: FeishuConnectionInput, owner: { email?: string; userId?: string }, id?: string): Promise<void> {
+      if (!deps.enabled() || closed) throw new FeishuServiceError("blocked");
+      if (unreadable) throw new FeishuServiceError("connection");
+      const previous = id === undefined ? undefined : target(id);
+      const saved = previous?.record;
+      const parsed = connectionInputSchema.safeParse(input);
+      if (!parsed.success) throw new FeishuServiceError("configuration");
+      const { appSecret, ...configuration } = parsed.data;
+      const duplicate = (record: FeishuConnectionRecord) => record.id !== id && record.configuration.appId.toLowerCase() === configuration.appId.toLowerCase();
+      if ([...entries.values()].some(entry => duplicate(entry.record)) || [...pending.values()].some(duplicate)) throw new FeishuServiceError("duplicate");
+      const sameApp = saved?.configuration.appId === configuration.appId && saved.configuration.domain === configuration.domain;
+      const secret = appSecret || (sameApp ? saved.appSecret : "");
+      if (!secret) throw new FeishuServiceError("configuration");
+      const reuse = sameApp && saved.configuration.botId === configuration.botId && deps.sessions.isLive(saved.sessionId);
+      const issued = reuse ? { token: saved.token, session: { id: saved.sessionId } } : deps.sessions.issue({ label: "Feishu connector", scopes: ["admin", "client"], ...owner });
+      const record = { id: id ?? randomUUID(), configuration, appSecret: secret, token: issued.token, sessionId: issued.session.id };
+      const next = connection(record);
+      pending.set(record.id, record);
+      try {
+        if (previous) { previous.phase = "connecting"; await stop(previous); }
+        await start(next);
+        persist(record.id, next);
+      } catch {
+        try { await stop(next); } finally {
+          if (!reuse) deps.sessions.revoke(record.sessionId);
+          if (previous) await restore(previous);
         }
-      });
+        throw new FeishuServiceError("connection");
+      } finally { pending.delete(record.id); }
+      if (saved && !reuse) deps.sessions.revoke(saved.sessionId);
     },
-    disconnect(): Promise<FeishuConnectionStatus> {
-      return exclusive(async () => {
-        await stop();
-        if (saved) deps.sessions.revoke(saved.sessionId);
-        deps.store.clear();
-        saved = null; phase = "not-connected";
-        return status();
-      });
+    async disconnect(id: string): Promise<void> {
+      if (closed) throw new FeishuServiceError("blocked");
+      const entry = target(id);
+      pending.set(id, entry.record);
+      try {
+        await stop(entry);
+        persist(id);
+      } catch {
+        await restore(entry);
+        throw new FeishuServiceError("connection");
+      } finally { pending.delete(id); }
+      deps.sessions.revoke(entry.record.sessionId);
     },
-    async close(): Promise<void> { closed = true; await stop(); },
+    async close(): Promise<void> {
+      closed = true;
+      await Promise.all(Array.from(entries.values(), stop));
+    },
     redact(text: string): string {
-      for (const secret of saved ? [saved.appSecret, saved.token] : []) text = text.split(secret).join("[redacted]");
+      const secrets = [...Array.from(entries.values(), entry => entry.record), ...pending.values()]
+        .flatMap(record => [record.appSecret, record.token]).sort((a, b) => b.length - a.length);
+      for (const secret of secrets) text = text.split(secret).join("[redacted]");
       return text;
     },
   };
 }
+
 export type FeishuService = ReturnType<typeof createFeishuService>;

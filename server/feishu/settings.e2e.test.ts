@@ -4,7 +4,7 @@ import { readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { FEISHU_FIXTURE_SECRET, launchFeishuFixture } from "../../scripts/testing/feishu-fixture.ts";
-import type { FeishuConnectionStatus } from "../../shared/feishu.ts";
+import type { FeishuConnectionList, FeishuConnectionStatus } from "../../shared/feishu.ts";
 
 let fx: Awaited<ReturnType<typeof launchFeishuFixture>>;
 let server: Server;
@@ -184,3 +184,51 @@ it("edits without re-entering a secret and disconnects without leaving credentia
   } })).rejects.toThrow(/closing/);
   expect(fx.platform.replies.some(reply => reply.messageId === "om_disconnected")).toBe(false);
 });
+
+it("routes the same chat and message IDs to two independent apps and disconnects only the selected listener", async () => {
+  const path = "/api/feishu/connections";
+  expect(await fx.api("GET", path)).toEqual({ state: "not-connected", connections: [] });
+  const request = async (method: string, body?: unknown, id?: string, admin = true) => {
+    const response = await fetch(base + "/connections" + (id ? "/" + id : ""), {
+      method, headers: { "content-type": "application/json", "x-test-admin": String(admin) }, body: JSON.stringify(body),
+    });
+    const value = await response.json() as FeishuConnectionList;
+    expect(JSON.stringify(value)).not.toMatch(/fake-feishu-secret|omb_sess_/);
+    evidence.push({ method, status: response.status, value });
+    return { status: response.status, value };
+  };
+  expect((await request("GET", undefined, undefined, false)).status).toBe(403);
+  const made = await fx.api("POST", "/api/bots", { name: "Second Feishu app" });
+  const first = { ...configuration, displayName: "A", appSecret: FEISHU_FIXTURE_SECRET };
+  const second = { ...first, displayName: "B", appId: "cli_fedcba9876543210", botId: made.bot.id, allowedUsers: ["ou_bob"] };
+  expect((await request("POST", first)).status).toBe(200);
+  const result = await request("POST", second);
+  expect(result.status).toBe(200);
+  expect(result.value.connections).toMatchObject([{ state: "connected", configuration: { displayName: "A" } }, { state: "connected", configuration: { displayName: "B" } }]);
+  const a = result.value.connections[0]!, b = result.value.connections[1]!;
+  expect((await request("POST", second)).status).toBe(409);
+  expect((await call("DELETE")).status).toBe(409);
+  expect((await call("PUT", configuration)).status).toBe(409);
+  expect((await request("DELETE", undefined, a.id, false)).status).toBe(403);
+  const other = fx.platforms.get(second.appId)!;
+  const event = (sender: string, text: string, id = "om_shared") => ({
+    sender: { sender_type: "user", sender_id: { open_id: sender } },
+    message: { message_id: id, chat_id: "oc_shared", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text }) },
+  });
+  await other.emit(event("ou_alice", "Forbidden", "om_denied"));
+  await Promise.all([fx.platform.emit(event("ou_alice", "First app turn")), other.emit(event("ou_bob", "Second app turn"))]);
+  const answered = (app: typeof fx.platform, id: string) => app.replies.some(reply => reply.messageId === id && reply.text === "Feishu fixture answer");
+  await expect.poll(() => answered(fx.platform, "om_shared") && answered(other, "om_shared"), { timeout: 20_000 }).toBe(true);
+  expect(other.replies.some(reply => reply.messageId === "om_denied")).toBe(false);
+  for (const [botId, title] of [[first.botId, "First app turn"], [second.botId, "Second app turn"]]) {
+    const { bot } = await fx.api("GET", `/api/bots/${botId}?messages=0`);
+    expect(bot.tasks.filter((task: { title: string }) => task.title.includes("app turn"))).toMatchObject([{ title: `feishu DM: ${title}` }]);
+  }
+  expect((await request("PUT", { ...b.configuration, displayName: "Updated" }, b.id)).value.connections[1]!.configuration.displayName).toBe("Updated");
+  expect((await request("DELETE", undefined, a.id)).value.connections).toMatchObject([{ id: b.id, state: "connected" }]);
+  expect((await request("DELETE", undefined, a.id)).status).toBe(404);
+  await expect(fx.platform.emit(event("ou_alice", "Stopped", "om_stopped"))).rejects.toThrow(/closing/);
+  await other.emit(event("ou_bob", "Still active", "om_remaining"));
+  await expect.poll(() => answered(other, "om_remaining"), { timeout: 20_000 }).toBe(true);
+  expect((await request("DELETE", undefined, b.id)).value.connections).toEqual([]);
+}, 55_000);

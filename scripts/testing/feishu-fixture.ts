@@ -7,8 +7,7 @@ import { FakeFeishu } from "../../server/testing/fake-feishu.ts";
 import { FeishuConnectionStore } from "../../server/feishu/connection-store.ts";
 import { createFeishuService } from "../../server/feishu/service.ts";
 import { createFeishuRoutes } from "../../server/feishu/routes.ts";
-import { startManagedFeishu } from "../../server/feishu/managed.ts";
-import { feishuConfigSchema } from "../../server/feishu/config.ts";
+import { managedFeishuConfig, startManagedFeishu } from "../../server/feishu/managed.ts";
 import type { SessionRegistry } from "../../server/sessions.ts";
 
 export const FEISHU_FIXTURE_SECRET = "fake-feishu-secret";
@@ -17,9 +16,10 @@ export async function launchFeishuFixture() {
   const api = fixtureApi(fixture.info.url, { headers: { origin: fixture.info.url } });
   const platform = new FakeFeishu();
   await platform.listen();
+  const platforms = new Map<string, FakeFeishu>();
   const issued: ReturnType<SessionRegistry["issue"]>[] = [];
   const live = new Set<string>();
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 5; i++) {
     const code = await api("POST", "/api/auth/pairing", { label: "Feishu test", scopes: ["admin", "client"] });
     const paired = await api("POST", "/api/auth/pair", { code: code.code, label: "Feishu test" });
     issued.push(paired); live.add(paired.session.id);
@@ -32,8 +32,14 @@ export async function launchFeishuFixture() {
     },
     start: async (record, onState) => {
       if (record.appSecret !== FEISHU_FIXTURE_SECRET) throw new Error("Fixture credentials rejected");
-      const config = feishuConfigSchema.parse({ ...record.configuration, url: fixture.info.url });
-      const transport = platform.transport(config);
+      const config = managedFeishuConfig(record, fixture.info.url);
+      let app = platforms.get(config.appId);
+      if (!app) {
+        app = platforms.size ? new FakeFeishu() : platform;
+        platforms.set(config.appId, app);
+        if (app !== platform) await app.listen();
+      }
+      const transport = app.transport(config);
       const running = await startManagedFeishu({ record, onState, url: fixture.info.url, dataDir: fixture.info.dataDir, transport, allowed: () => live.has(record.sessionId) });
       onState("connected");
       return running;
@@ -41,11 +47,12 @@ export async function launchFeishuFixture() {
   });
   const route = createFeishuRoutes(service);
   return {
-    fixture, api, platform, service,
+    fixture, api, platform, platforms, service,
     route: async (req: IncomingMessage, res: ServerResponse, admin = true) => {
-      await route({ req, res, url: new URL(req.url!, fixture.info.url), path: "/api/feishu", method: req.method ?? "GET", auth: { kind: "loopback", scopes: admin ? ["admin", "client"] : ["client"] }, json, readBody });
+      const url = new URL(req.url!, fixture.info.url);
+      await route({ req, res, url, path: url.pathname, method: req.method ?? "GET", auth: { kind: "loopback", scopes: admin ? ["admin", "client"] : ["client"] }, json, readBody });
     },
-    async close() { await service.close(); await platform.close(); await fixture.close(); },
+    async close() { await service.close(); await Promise.all([...new Set([platform, ...platforms.values()])].map(app => app.close())); await fixture.close(); },
     statePath: join(fixture.info.dataDir, "feishu.json.enc"),
   };
 }

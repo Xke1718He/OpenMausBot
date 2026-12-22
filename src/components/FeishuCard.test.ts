@@ -9,7 +9,7 @@ const fixture = vi.hoisted(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   return { api: vi.fn() };
 });
-vi.mock("@/state/store", () => ({ api: fixture.api, useStore: () => ({ state: { bots: [{ id: "bot-1", name: "MausBot" }] } }) }));
+vi.mock("@/state/store", () => ({ api: fixture.api, useStore: () => ({ state: { bots: [{ id: "bot-1", name: "MausBot", color: "blue" }] } }) }));
 import { FeishuCard } from "./FeishuCard";
 
 let host: HTMLDivElement;
@@ -35,14 +35,14 @@ beforeEach(() => {
   setLocale("en"); refuse = false;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   fixture.api.mockReset().mockImplementation(async (_path: string, options?: RequestInit) => {
-    if (options?.method === "PUT") {
+    if (options?.method === "PUT" || options?.method === "POST") {
       if (refuse) throw Object.assign(new Error("private vendor details"), { body: { code: "connection" } });
       const saved = JSON.parse(String(options.body));
       delete saved.appSecret;
       status = { state: "connected", saved: true, configuration: saved };
     }
     if (options?.method === "DELETE") status = { state: "not-connected", saved: false, configuration: null };
-    return status;
+    return { state: status.state, connections: status.configuration ? [{ id: "first", state: status.state, configuration: status.configuration }] : [] };
   });
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); setLocale("en"); });
@@ -70,8 +70,29 @@ it("offers a Feishu connection and opens labelled setup fields", async () => {
   expect(host.querySelector("input")).toBeNull();
   await act(async () => button("Connect Feishu").click());
   expect(input("App secret").type).toBe("password");
-  expect(host.querySelector("select")?.value).toBe("feishu");
+  expect(host.querySelector('[role="radio"][aria-checked="true"]')?.textContent).toBe("Feishu");
+  expect(host.querySelector('[aria-controls][aria-expanded="true"]')?.textContent).toContain("App credentials");
   expect(host.textContent).toContain("Approvals stay in OpenMausBot");
+});
+
+it("folds saved credentials, masks the ID, and requires a fresh secret when switching platforms", async () => {
+  await mount({ state: "connected", saved: true, configuration });
+  await act(async () => button("Feishu options").click());
+  await act(async () => document.querySelector<HTMLElement>('[data-menu-key="edit"]')!.click());
+  const disclosure = host.querySelector<HTMLButtonElement>("form button[aria-controls]")!;
+  const fields = document.getElementById(disclosure.getAttribute("aria-controls")!)!;
+  expect(fields.hidden).toBe(true);
+  expect(disclosure.textContent).toContain("cli_0123••••cdef");
+  expect(disclosure.textContent).not.toContain(configuration.appId);
+  await act(async () => disclosure.click());
+  expect(fields.hidden).toBe(false);
+  await act(async () => button("Lark").click());
+  expect(fields.querySelector("a")?.href).toBe("https://open.larksuite.com/app");
+  expect(input("App secret").required).toBe(true);
+  expect(button("Save and connect").disabled).toBe(true);
+  await act(async () => button("Feishu").click());
+  expect(input("App secret").required).toBe(false);
+  expect(button("Save and connect").disabled).toBe(false);
 });
 
 it("submits the selected bot and parsed allowlists, then clears the secret", async () => {
@@ -82,7 +103,7 @@ it("submits the selected bot and parsed allowlists, then clears the secret", asy
   });
   await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   await settled();
-  const request = fixture.api.mock.calls.find(([, options]) => options?.method === "PUT")![1];
+  const request = fixture.api.mock.calls.find(([, options]) => options?.method === "POST")![1];
   expect(JSON.parse(request.body)).toEqual({ ...configuration, appSecret: "private-test-secret", allowedUsers: ["ou_owner", "ou_other", "ou_third", "ou_fourth"], allowedChats: ["oc_group"], groupAccessByChat: { oc_group: "allowlist" } });
   expect(host.textContent).toContain("Messages go to MausBot");
   expect(host.querySelector("form")).toBeNull();
@@ -107,7 +128,7 @@ it("saves and restores independent access switches for two groups without privat
   expect(button("Save and connect").disabled).toBe(false);
   await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   await settled();
-  const request = fixture.api.mock.calls.find(([, options]) => options?.method === "PUT")![1];
+  const request = fixture.api.mock.calls.find(([, options]) => options?.method === "POST")![1];
   expect(JSON.parse(request.body)).toMatchObject({ groupAccessByChat: { oc_group: "everyone", oc_second: "allowlist" }, allowedUsers: [], allowedChats: ["oc_group", "oc_second"] });
   expect(JSON.parse(request.body).groupAccess).toBeUndefined();
   await act(async () => button("Feishu options").click());
@@ -188,7 +209,7 @@ it("disconnects a saved connection through its own menu", async () => {
   await act(async () => button("Feishu options").click());
   await act(async () => document.querySelector<HTMLElement>('[data-menu-key="disconnect"]')!.click());
   await settled();
-  expect(fixture.api).toHaveBeenCalledWith("/api/feishu", { method: "DELETE" });
+  expect(fixture.api).toHaveBeenCalledWith("/api/feishu/connections/first", { method: "DELETE" });
   expect(button("Connect Feishu")).toBeTruthy();
 });
 
@@ -198,4 +219,32 @@ it("renders the Chinese entry and explains unsupported workspaces without a Conn
   expect(host.textContent).toContain("飞书 / Lark");
   expect(host.textContent).toContain("个人桌面及自托管工作区");
   expect(host.querySelector("form")).toBeNull();
+});
+
+it("shows mixed connection states and targets only the chosen app when editing or disconnecting", async () => {
+  const first = { id: "first", state: "error", configuration: { ...configuration, displayName: "First" } };
+  const second = { id: "second", state: "connected", configuration: { ...configuration, appId: "cli_fedcba9876543210", displayName: "Second", allowedUsers: ["ou_second"] } };
+  const onConnection = vi.fn();
+  fixture.api.mockResolvedValue({ state: "connected", connections: [first, second] });
+  await act(async () => root.render(createElement(FeishuCard, { onConnection })));
+  await settled();
+  expect(onConnection).toHaveBeenLastCalledWith(true);
+  expect(host.textContent).toContain("1 of 2 connected");
+  expect(host.textContent).not.toContain(configuration.appId);
+  expect(host.querySelector('[data-feishu-connection="first"]')?.textContent).toContain("Disconnected");
+  const openMenu = async () => act(async () => button("Options for Second (cli_fedc••••3210)").click());
+  await openMenu();
+  await act(async () => document.querySelector<HTMLElement>('[data-menu-key="edit"]')!.click());
+  expect(input("App ID").value).toBe(second.configuration.appId);
+  expect(host.querySelector('[data-feishu-id="ou_second"]')).toBeTruthy();
+  expect(host.querySelector('[data-feishu-id="ou_owner"]')).toBeNull();
+  await act(async () => button("Save and connect").click());
+  expect(fixture.api).toHaveBeenCalledWith("/api/feishu/connections/second", expect.objectContaining({ method: "PUT" }));
+  await openMenu();
+  fixture.api.mockResolvedValue({ state: "error", connections: [first] });
+  await act(async () => document.querySelector<HTMLElement>('[data-menu-key="disconnect"]')!.click());
+  expect(fixture.api).toHaveBeenCalledWith("/api/feishu/connections/second", { method: "DELETE" });
+  expect(onConnection).toHaveBeenLastCalledWith(false);
+  expect(host.querySelectorAll("[data-feishu-connection]")).toHaveLength(1);
+  expect(button("Reconnect Feishu")).toBeTruthy();
 });

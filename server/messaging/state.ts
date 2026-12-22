@@ -5,6 +5,7 @@ import { z } from "zod";
 import { writeFileAtomic } from "../atomic.ts";
 import { ATTACHMENT_FAILURES, MAX_EXPANDED_ATTACHMENTS, type ChatMessage } from "./contracts.ts";
 import { APPROVAL_MODES } from "../../shared/approval-mode.ts";
+import { taskProgressSchema } from "./task-progress.ts";
 
 const messageSchema = z.object({
   platform: z.string(), account: z.string(), id: z.string(), chatId: z.string(), senderId: z.string(),
@@ -41,6 +42,8 @@ const jobSchema = z.object({
   pausedMs: z.number().nonnegative().optional(),
   resume: z.boolean().optional(),
   activity: z.string().max(1000).optional(),
+  progress: taskProgressSchema.optional(),
+  priorProgress: taskProgressSchema.optional(),
 }).strict();
 const stateSchema = z.object({ version: z.literal(1), scope: z.string(), routes: z.record(z.string(), z.string()), jobs: z.array(jobSchema) }).strict();
 export type ChatJob = z.infer<typeof jobSchema>;

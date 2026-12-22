@@ -8,12 +8,13 @@ const fx = await launchFeishuFixture();
 let ui: MountedPreview | undefined;
 let browser: { close(): Promise<void> } | undefined;
 try {
+  const opsBot = await fx.api("POST", "/api/bots", { name: "Ops Bot" });
   const code = await fx.api("POST", "/api/auth/pairing", { label: "Feishu UI fixture", scopes: ["admin", "client"] });
   ui = await mountPreview(fx.fixture, {
     entry: "/scripts/testing/whop-preview.tsx", route: "/__feishu.html", title: "Isolated Feishu connection",
     extraRoutes: [
-      { path: "/api/feishu", handler: (req, res) => fx.route(req, res) },
-      { path: "/api/connectors/catalog", handler: (_req, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ configured: true, mode: "self-hosted", source: "curated", cards: [
+      { path: /^\/api\/feishu\/connections(?:\/[^/]+)?$/, handler: (req, res) => fx.route(req, res) },
+      { path: "/api/connectors/catalog", handler: (_req, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ configured: true, mode: "self-hosted", source: "api", cards: [
         { slug: "slack", label: "Slack", blurb: "Channels and messages", logo: null, domain: "slack.com", categories: ["Communication"] },
       ] })) },
       { path: /^\/api\/connectors(?:\/connected)?$/, handler: (_req, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ services: {} })) },
@@ -40,6 +41,7 @@ try {
   for (const query of ["飞书", "feishu", "lark"]) { await search.fill(query); await card.waitFor({ state: "visible" }); }
   await search.fill(""); await page.locator('[data-apps-category="Communication"]').click(); await card.waitFor({ state: "visible" });
   await card.getByRole("button", { name: "Connect Feishu", exact: true }).click();
+  await card.getByLabel("Connection name (optional)").fill("研发助手");
   await card.getByLabel("App ID", { exact: true }).fill("cli_0123456789abcdef");
   await card.getByLabel("App secret", { exact: true }).fill("wrong-secret");
   const downloadDirectory = card.getByLabel("File download folder (optional)", { exact: true });
@@ -64,7 +66,8 @@ try {
   await card.getByRole("button", { name: "Add group", exact: true }).click();
   assert.equal(await groupAccess.getAttribute("aria-checked"), "false");
   assert.equal(await secondGroupAccess.getAttribute("aria-checked"), "false");
-  await card.getByLabel("Bot", { exact: true }).selectOption({ index: 1 });
+  await card.getByRole("button", { name: "Bot", exact: true }).press("Home");
+  await page.getByRole("option", { name: "Fixture Starter", exact: true }).click();
   await card.getByRole("button", { name: "Save and connect", exact: true }).click();
   await card.getByRole("alert").waitFor(); await shot("02-refused-credentials");
   assert.equal(fx.service.status().saved, false);
@@ -99,6 +102,13 @@ try {
   await card.getByRole("button", { name: "Feishu options", exact: true }).click();
   await page.locator('[role="menuitem"][data-menu-key="edit"]').click();
   const savedSecret = card.getByLabel("App secret", { exact: true });
+  const credentials = card.getByRole("button", { name: /App credentials/ });
+  assert.equal(await credentials.getAttribute("aria-expanded"), "false");
+  assert.equal(await savedSecret.isVisible(), false);
+  await credentials.scrollIntoViewIfNeeded();
+  await shot("06-folded-midnight");
+  await credentials.press("Enter");
+  assert.equal(await savedSecret.isVisible(), true);
   assert.equal(await downloadDirectory.inputValue(), "~/download");
   assert.equal(await savedSecret.inputValue(), "");
   assert.equal(await savedSecret.getAttribute("placeholder"), "****************");
@@ -118,14 +128,75 @@ try {
   await card.locator("form").waitFor({ state: "hidden" });
   await page.locator('[data-app-tile="feishu"][data-feishu-state="connected"]').waitFor();
   assert.deepEqual(fx.service.status().configuration?.groupAccessByChat, { oc_group: "allowlist", oc_second: "everyone" });
-  await card.getByRole("button", { name: "Feishu options", exact: true }).click();
-  await page.locator('[role="menuitem"][data-menu-key="disconnect"]').click();
-  await card.getByRole("button", { name: "Connect Feishu", exact: true }).waitFor();
-  assert.equal(fx.service.status().saved, false);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(async () => { const module = "/src/lib/i18n.ts"; await (await import(module)).loadLocale("zh"); document.documentElement.setAttribute("data-skin", "daylight"); });
   await search.fill("飞书");
+  const options = card.getByRole("button", { name: "飞书选项", exact: true });
+  await options.click();
+  await page.locator('[role="menuitem"][data-menu-key="edit"]').click();
+  const folded = card.getByRole("button", { name: /应用凭证/ });
+  await folded.waitFor();
+  assert.equal(await folded.getAttribute("aria-expanded"), "false");
+  await card.evaluate((element: HTMLElement) => element.scrollIntoView({ block: "start" }));
+  await shot("07-chinese-edit-daylight");
+  await page.evaluate(() => document.documentElement.setAttribute("data-skin", "midnight"));
+  await shot("07-chinese-edit-midnight");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await card.evaluate((element: HTMLElement) => element.scrollIntoView({ block: "start" }));
+  assert.equal(await card.evaluate((element: HTMLElement) => element.scrollWidth <= element.clientWidth), true);
+  await shot("07-chinese-edit-narrow");
+  await card.getByRole("button", { name: "取消", exact: true }).click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => document.documentElement.setAttribute("data-skin", "daylight"));
+  await card.getByRole("button", { name: "添加机器人" }).click();
+  assert.equal(await card.getByLabel("App ID", { exact: true }).inputValue(), "");
+  assert.equal(await card.locator("[data-feishu-id]").count(), 0);
+  await card.getByLabel("连接名称（选填）").fill("运维助手");
+  await card.getByRole("button", { name: "接收消息的机器人", exact: true }).click();
+  await page.getByRole("option", { name: "Ops Bot", exact: true }).click();
+  await card.getByLabel("App ID", { exact: true }).fill("cli_0123456789abcdef");
+  await card.getByLabel("App Secret", { exact: true }).fill(FEISHU_FIXTURE_SECRET);
+  await card.getByRole("textbox", { name: "允许访问的用户 open_id（选填）", exact: true }).fill("ou_ops");
+  const save = card.getByRole("button", { name: "保存并连接", exact: true });
+  await save.click();
+  await card.getByRole("alert").filter({ hasText: "该 App ID 已添加" }).waitFor();
+  await card.getByLabel("App ID", { exact: true }).fill("cli_fedcba9876543210");
+  await save.click();
+  const rows = card.locator("[data-feishu-connection]");
+  await rows.nth(1).waitFor();
+  assert.equal(await rows.count(), 2);
+  const connections = fx.service.list().connections;
+  assert.equal(connections.length, 2);
+  assert.equal(connections[1]!.configuration.botId, opsBot.bot.id);
+  assert.notEqual(connections[0]!.configuration.botId, opsBot.bot.id);
+  await card.getByText("已连接 2/2 个机器人").waitFor();
+  await card.evaluate((element: HTMLElement) => element.scrollIntoView({ block: "start" }));
+  await shot("10-connections-daylight");
+  await page.evaluate(() => document.documentElement.setAttribute("data-skin", "midnight"));
+  await shot("10-connections-midnight");
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await card.evaluate((element: HTMLElement) => element.scrollWidth <= element.clientWidth), true);
+  await shot("10-connections-narrow");
+  const ops = rows.filter({ hasText: "运维助手" });
+  await ops.getByRole("button", { name: /连接选项/ }).click();
+  await page.locator('[role="menuitem"][data-menu-key="edit"]').click();
+  await card.locator('[data-feishu-id="ou_ops"]').waitFor();
+  assert.equal(await card.locator('[data-feishu-id="ou_alice"]').count(), 0);
+  await card.getByRole("button", { name: /应用凭证/ }).click();
+  await card.getByLabel("连接名称（选填）").fill("运维助手 2");
+  await save.click();
+  await ops.getByText("运维助手 2").waitFor();
+  assert.deepEqual(fx.service.list().connections.map(item => item.configuration.displayName), ["研发助手", "运维助手 2"]);
+  await ops.getByRole("button", { name: /连接选项/ }).click();
+  await page.locator('[role="menuitem"][data-menu-key="disconnect"]').click();
+  await options.waitFor();
+  assert.equal(fx.service.status().configuration?.displayName, "研发助手");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => document.documentElement.setAttribute("data-skin", "daylight"));
+  await options.click();
+  await page.locator('[role="menuitem"][data-menu-key="disconnect"]').click();
   await card.getByRole("button", { name: "连接飞书", exact: true }).waitFor();
+  assert.equal(fx.service.status().saved, false);
   await shot("07-chinese-search");
   await card.getByRole("button", { name: "连接飞书", exact: true }).click();
   await card.getByRole("textbox", { name: "允许访问的用户 open_id（选填）", exact: true }).fill("ou_alice，ou_bob");
@@ -133,6 +204,7 @@ try {
   await card.getByRole("textbox", { name: "允许访问的群 chat_id（选填）", exact: true }).fill("oc_group，oc_second");
   await card.getByRole("button", { name: "添加群", exact: true }).click();
   await groupAccess.click();
+  await card.locator("form").evaluate((form: HTMLElement) => form.scrollIntoView({ block: "start" }));
   await shot("08-chinese-tags-daylight");
   await page.evaluate(() => document.documentElement.setAttribute("data-skin", "midnight"));
   await shot("08-chinese-tags-midnight");

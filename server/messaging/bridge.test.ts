@@ -37,6 +37,34 @@ function cardFixture() {
 }
 
 describe("task cards and controls", () => {
+  it("replaces snapshots in place, keeps interrupted steps across restart, and clears delivered history", async () => {
+    const fx = cardFixture();
+    const running = { label: "执行命令 · pnpm build", status: "running" } as const;
+    const done = { label: "执行命令 · git status", status: "success" } as const;
+    fx.runtime.status.mockResolvedValue({ phase: "working", progress: { total: 1, steps: [running] } });
+    fx.bridge.accept(message);
+    await fx.bridge.tick();
+    await fx.bridge.tick();
+    expect(fx.views.at(-1)?.progress).toEqual({ total: 1, steps: [running] });
+    fx.bridge.control(fx.input("pause"));
+    await fx.bridge.tick();
+    const interrupted = { ...running, status: "interrupted" };
+    expect(fx.views.at(-1)?.progress?.steps).toEqual([interrupted]);
+    await fx.bridge.close();
+    const state = new ChatState(fx.path, "fixture");
+    const bridge = new ChatBridge({ ...fx, state });
+    bridge.control(fx.input("resume", 1));
+    fx.runtime.status.mockResolvedValue({ phase: "working", progress: { total: 1, steps: [done] } });
+    await bridge.tick();
+    await bridge.tick();
+    expect(fx.views.at(-1)?.progress).toEqual({ total: 2, steps: [interrupted, done] });
+    fx.runtime.status.mockResolvedValue({ phase: "completed", text: "Done", progress: { total: 2, steps: [done, running] } });
+    await bridge.tick();
+    expect(fx.views.at(-1)?.progress).toEqual({ total: 3, steps: [interrupted, done, { ...running, status: "unknown" }] });
+    expect(fx.replies.map(reply => reply.text)).toEqual(["Done"]);
+    expect(readFileSync(fx.path, "utf8")).not.toMatch(/pnpm build|git status/);
+  });
+
   it("keeps a failed status lookup alive across restart and delivers its eventual result once", async () => {
     const fx = cardFixture();
     fx.bridge.accept(message);

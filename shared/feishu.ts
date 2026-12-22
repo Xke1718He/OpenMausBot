@@ -2,6 +2,7 @@ export type FeishuGroupAccess = "allowlist" | "everyone";
 
 /** Configuration entered on the Feishu card. Secret values are accepted only on writes and never returned. */
 export interface FeishuConnectionInput {
+  displayName?: string;
   appId: string;
   appSecret?: string;
   botId: string;
@@ -25,6 +26,18 @@ export interface FeishuConnectionStatus {
   state: "not-connected" | "connecting" | "connected" | "reconnecting" | "error" | "blocked";
   saved: boolean;
   configuration: Omit<FeishuConnectionInput, "appSecret"> | null;
+}
+
+export interface FeishuConnection {
+  id: string;
+  state: FeishuConnectionStatus["state"];
+  configuration: Omit<FeishuConnectionInput, "appSecret">;
+}
+
+/** GET /api/feishu/connections and the result of each scoped mutation. */
+export interface FeishuConnectionList {
+  state: FeishuConnectionStatus["state"];
+  connections: FeishuConnection[];
 }
 
 export const FEISHU_SEARCH = "飞书 feishu lark larksuite messaging chat 消息 通讯";

@@ -39,20 +39,7 @@ export function FeishuAccessEditor(props: Props) {
     props.onChange(result.ids); props.onEntryChange(""); setAttempted(false);
   };
   return <div className="flex min-w-0 flex-col gap-2" data-feishu-id-list={props.kind}>
-    <label htmlFor={id} className="text-[12px] text-ink-secondary">{props.label}</label>
-    {props.value.length > 0 && <ul aria-label={props.label} className={props.kind === "user" ? "flex min-w-0 flex-wrap gap-2" : "flex min-w-0 flex-col gap-3"}>
-      {props.value.map(value => <li key={value} data-feishu-id={value} className={props.kind === "user" ? "ui-chip min-w-0 max-w-full gap-1 bg-control" : "flex min-w-0 flex-col gap-1"}>
-        <div className="flex min-w-0 items-center gap-1">
-          <span dir="ltr" title={value} className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{value}</span>
-          <button type="button" className="ui-icon-button size-6 shrink-0" disabled={props.disabled} aria-label={t("feishu.removeId", { id: value })} onClick={() => props.onChange(props.value.filter(item => item !== value))}><X size={12} aria-hidden="true" /></button>
-        </div>
-        {props.kind === "chat" && <div className="flex items-center justify-between gap-3">
-          <span className="text-[12px] text-ink-secondary">{t(feishuGroupAccess(props.modes, value) === "everyone" ? "feishu.chatEveryone" : "feishu.chatAllowlist")}</span>
-          <Switch compact aria-label={t("feishu.chatEveryoneFor", { id: value })} checked={feishuGroupAccess(props.modes, value) === "everyone"} disabled={props.disabled}
-            onClick={() => props.onAccessChange(value, feishuGroupAccess(props.modes, value) === "everyone" ? "allowlist" : "everyone")} />
-        </div>}
-      </li>)}
-    </ul>}
+    <label htmlFor={id} className="text-[12px] font-medium leading-4 text-ink-secondary">{props.label}</label>
     <div className="flex min-w-0 items-center gap-2">
       <input id={id} aria-label={props.label} aria-describedby={`${id}-hint${attempted && result.error ? ` ${id}-error` : ""}`} aria-invalid={attempted && Boolean(result.error)}
         className={cn(props.fieldClassName, "flex-1")} value={props.entry} disabled={props.disabled} autoComplete="off" spellCheck={false} dir="ltr" placeholder={props.kind === "user" ? "ou_…" : "oc_…"}
@@ -63,9 +50,22 @@ export function FeishuAccessEditor(props: Props) {
           if (text.trim().split(separators).length < 2) return;
           event.preventDefault(); props.onEntryChange([props.entry, text.trim().split(separators).join(", ")].filter(Boolean).join(", ")); setAttempted(false);
         }} />
-      <button type="button" className="ui-button ui-button-sm shrink-0" disabled={props.disabled || !props.entry.trim()} onClick={add}>{t(props.kind === "user" ? "feishu.addUser" : "feishu.addChat")}</button>
+      <button type="button" className="ui-button shrink-0" disabled={props.disabled || !props.entry.trim()} onClick={add}>{t(props.kind === "user" ? "feishu.addUser" : "feishu.addChat")}</button>
     </div>
-    <p id={`${id}-hint`} className="text-[12px] leading-5 text-ink-secondary">{t(props.kind === "user" ? "feishu.userTagsHint" : "feishu.chatTagsHint")}</p>
-    {attempted && result.error && <p id={`${id}-error`} role="alert" className="text-[12px] leading-5 text-danger">{t(result.error === "limit" ? "feishu.idLimit" : props.kind === "user" ? "feishu.invalidUser" : "feishu.invalidChat")}</p>}
+    <p id={`${id}-hint`} className="text-[12px] leading-4 text-ink-secondary">{t(props.kind === "user" ? "feishu.userTagsHint" : "feishu.chatTagsHint")}</p>
+    {attempted && result.error && <p id={`${id}-error`} role="alert" className="text-[12px] leading-4 text-danger">{t(result.error === "limit" ? "feishu.idLimit" : props.kind === "user" ? "feishu.invalidUser" : "feishu.invalidChat")}</p>}
+    {props.value.length > 0 && <ul aria-label={props.label} className={props.kind === "user" ? "flex min-w-0 flex-wrap gap-2" : "flex min-w-0 flex-col divide-y divide-hairline"}>
+      {props.value.map(value => <li key={value} data-feishu-id={value} className={props.kind === "user" ? "ui-chip min-w-0 max-w-full gap-1 bg-control" : "flex min-w-0 flex-col gap-1 py-2 first:pt-0 last:pb-0"}>
+        <div className="flex min-w-0 items-center gap-1">
+          <span dir="ltr" title={value} className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{value}</span>
+          <button type="button" className="ui-icon-button ui-button-sm size-6 shrink-0 p-1" disabled={props.disabled} aria-label={t("feishu.removeId", { id: value })} onClick={() => props.onChange(props.value.filter(item => item !== value))}><X size={14} aria-hidden="true" /></button>
+        </div>
+        {props.kind === "chat" && <div className="flex items-center justify-between gap-3">
+          <span className="text-[12px] text-ink-secondary">{t(feishuGroupAccess(props.modes, value) === "everyone" ? "feishu.chatEveryone" : "feishu.chatAllowlist")}</span>
+          <Switch compact aria-label={t("feishu.chatEveryoneFor", { id: value })} checked={feishuGroupAccess(props.modes, value) === "everyone"} disabled={props.disabled}
+            onClick={() => props.onAccessChange(value, feishuGroupAccess(props.modes, value) === "everyone" ? "allowlist" : "everyone")} />
+        </div>}
+      </li>)}
+    </ul>}
   </div>;
 }

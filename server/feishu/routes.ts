@@ -58,21 +58,30 @@ export function createFeishuRoutes(service: FeishuService): RouteHandler {
         return json(res, status === 400 || status === 409 || status === 413 || status === 507 ? status : 500, { error: "Could not save the connector attachment" });
       }
     }
-    if (path !== "/api/feishu") return PASS;
+    const legacy = path === "/api/feishu";
+    const match = /^\/api\/feishu\/connections(?:\/([a-z0-9-]+))?$/.exec(path);
+    if (!legacy && !match) return PASS;
+    const id = match?.[1];
     res.setHeader("cache-control", "no-store");
     if (!auth.scopes.includes("admin")) return json(res, 403, { error: "An owner or admin must connect Feishu", code: "admin" });
-    if (method === "GET") return json(res, 200, service.status());
+    const response = () => json(res, 200, legacy ? service.status() : service.list());
+    if (method === "GET" && !id) return response();
     try {
-      if (method === "DELETE") return json(res, 200, await service.disconnect());
-      if (method !== "PUT") return json(res, 405, { error: "method not allowed" });
+      if (method === "DELETE" && (legacy || id)) {
+        const target = legacy ? service.singleId() : id;
+        if (target) await service.disconnect(target);
+        return response();
+      }
+      if (method !== (legacy || id ? "PUT" : "POST")) return json(res, 405, { error: "method not allowed" });
       if (!String(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return json(res, 415, { error: "Send connection details as JSON", code: "configuration" });
       const parsed = connectionInputSchema.safeParse(await readBody(req, 16_384));
       if (!parsed.success) return json(res, 400, { error: "Check the Feishu connection details", code: "configuration" });
       const owner = auth.kind === "session" ? { email: auth.session.email, userId: auth.session.userId } : {};
-      return json(res, 200, await service.connect(parsed.data, owner));
+      await service.connect(parsed.data, owner, legacy ? service.singleId() : id);
+      return response();
     } catch (error) {
       const code = error instanceof FeishuServiceError ? error.code : "connection";
-      return json(res, code === "busy" ? 409 : code === "blocked" ? 403 : code === "configuration" ? 400 : 502, { error: "Feishu could not connect. Check the app credentials, bot and allowed users, then try again.", code });
+      return json(res, code === "busy" || code === "duplicate" ? 409 : code === "missing" ? 404 : code === "blocked" ? 403 : code === "configuration" ? 400 : 502, { error: "Feishu could not connect. Check the app credentials, bot and allowed users, then try again.", code });
     }
   };
 }

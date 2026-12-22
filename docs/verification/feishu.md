@@ -34,6 +34,42 @@ the connector preserves the conversation. Ordinary topic routes follow the
 messaging state's retention policy. Explicit bot selections survive reconnects;
 an unused selection card admits its creator's topic replies for 24 hours.
 
+## Multiple application bots
+
+Open **Apps → Feishu / Lark** and choose **Connect Feishu** for the first
+application, then **Add bot** for each additional App ID. The optional
+connection name is local to this workspace. Each row shows the masked App ID,
+connection status and default workspace bot. The Apps total counts Feishu
+once when at least one application is connected.
+
+Each application has its own listener, session, access lists, group switches,
+download directory setting and conversation state. Different applications can
+use the same workspace bot. A connection's menu edits or disconnects that
+application alone. Keep one listener per App ID, including any separately
+launched CLI bridges. A failed edit attempts to restart the saved connection.
+
+User open IDs belong to one application. Obtain each allowed user's open ID
+under the application being configured, even when the same person already has
+access through another connection. Copying an allowed user ID from another
+application does not grant that person access to the new application.
+
+To inspect a sender ID without changing access lists, run
+`node --experimental-strip-types scripts/feishu-open-id.ts --connection NAME --once`.
+The script reads that connection's saved credentials and prints only the
+sender's open ID from a private-chat message. It does not reply or forward
+the message to AI. It exits after the first captured ID or after ten minutes.
+Other online clients for the same application share incoming events, so a
+test message may need to be sent again. Use only disposable test messages.
+
+The owner/admin API lists and creates connections with GET and POST on
+`/api/feishu/connections`. Use PUT or DELETE on
+`/api/feishu/connections/{id}` for one saved connection. Responses omit
+secrets and session tokens. The server reads the previous encrypted single
+record as one connection and writes the collection on the next successful
+change, retaining the old session and routing state. The older `/api/feishu`
+endpoint reads the first connection and rejects unscoped writes with HTTP 409
+when multiple connections exist.
+
 ## Choose a bot with /bot
 
 Send `/bot` in a private chat, or mention the application bot with `/bot` in a
@@ -83,8 +119,16 @@ Every admitted request gets a shared Card 2.0 task card. The same card changes
 from queued to downloading, waiting for a description, working, waiting for
 input and a terminal state. The description reuses the upload's task/card and
 saved files, so it creates no second inference request or download.
-It shows elapsed time, the latest public reply or tool name, and a measured
-graphical download bar when the resource supplies its total size. Unknown
+When execution starts, the card expands a timeline with elapsed time, the
+tool call count and the latest public update. Each tool call has one row.
+Its status changes in place as the tool finishes. The card shows the latest
+12 calls in order and reports how many earlier calls are omitted. Pausing
+marks unfinished calls as interrupted. Continuing keeps those rows and
+counts the new calls separately. Only a successful task folds the panel by
+default. Tap the heading to review it. Controls and any approval or failure
+guidance stay outside the panel.
+
+The download bar shows measured progress when the resource supplies its total size. Unknown
 sizes show received bytes without an invented percentage. Download cards also
 show current speed in B/s, KB/s or MB/s and estimated remaining time when the
 size and rate are known. Speed uses an eight-second window of bytes written
@@ -111,9 +155,10 @@ and paused cards do not retain a running rate. Tool arguments,
 results and internal reasoning are not copied into status cards. Complete
 answers retain their existing rich-text formatting below the status card.
 
-Polling uses the existing request API's compact view: ownership is checked
-before selecting progress and the complete terminal answer. Tool inputs,
-outputs and accumulated history do not cross to the connector. Attaching a
+Polling uses the request API's compact view. The server checks ownership
+before selecting progress and the complete terminal answer. The timeline
+uses short tool labels, such as a filename or a command summary. It omits
+search terms, raw command lines, tool inputs and outputs. Attaching a
 report retains the originating request and execution identifiers.
 Transient lookup failures retain the job and use the existing retry backoff;
 the card reports that progress is temporarily unavailable. Missing access or
@@ -124,8 +169,10 @@ message identifiers, including after connector restart.
 
 Run `pnpm exec vitest run server/feishu/progress.e2e.test.ts` for the isolated
 long-run, lookup recovery, connector restart, report attachment, execution
-failure and exact Stop checks. Its fake provider emits over 500 large tool
-records while a loopback Feishu stand-in receives the eventual answer. The
+failure and exact Stop checks. Its fake provider emits 550 large tool
+records. The loopback Feishu stand-in checks the expanded and folded
+payloads on the same message and receives the eventual answer. This checks
+the card JSON without rendering it in a live Feishu client. The
 fixture saves `.feishu-progress.json` evidence beside its persistent server
 log and never accesses the person's running app or real Feishu account.
 
@@ -310,6 +357,12 @@ expected Feishu/Lark API hosts, forwarding them only to the stand-in. Its
 temporary certificate and fake bot token are never installed globally.
 No message is sent to a live
 Feishu account, and no user's running workspace is changed.
+
+The managed-connector fixture runs two separate simulated applications with
+identical chat and message IDs, verifies delivery to different workspace bots,
+checks the second application's user restrictions, then disconnects one and
+verifies another turn on the remaining connection. The browser fixture adds,
+edits and removes a second connection and checks duplicate App ID handling.
 
 The managed-connector fixture verifies a first mention and an immediately
 queued reply without a mention, reconnects, and sends another unmentioned

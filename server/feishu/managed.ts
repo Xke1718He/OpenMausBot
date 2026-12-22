@@ -12,13 +12,18 @@ import { FeishuBotRouter } from "./bot-router.ts";
 export type FeishuConnectionPhase = FeishuConnectionStatus["state"];
 export interface RunningFeishuConnection { close(): Promise<void> }
 
+export function managedFeishuConfig(record: FeishuConnectionRecord, url: string) {
+  const { displayName: _displayName, ...configuration } = record.configuration;
+  return feishuConfigSchema.parse({ ...configuration, url });
+}
+
 export async function startManagedFeishu(options: {
   record: FeishuConnectionRecord; dataDir: string; url: string; onState: (state: FeishuConnectionPhase) => void;
   transport?: FeishuTransport;
   allowed?: () => boolean;
 }): Promise<RunningFeishuConnection> {
   const { record, onState } = options;
-  const config = feishuConfigSchema.parse({ ...record.configuration, url: options.url });
+  const config = managedFeishuConfig(record, options.url);
   const transport = options.transport ?? new FeishuTransport(config, record.appSecret, () => {}, { onState });
   let bridge: FeishuBotRouter | undefined;
   let closed = false;

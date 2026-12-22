@@ -3,6 +3,7 @@ import { Readable } from "node:stream";
 import { ChatState, chatHash, chatUploadId, delivered, finished, type ChatJob } from "./state.ts";
 import { escapeAttribute } from "../../src/lib/composer-attachments.ts";
 import { DownloadRate } from "./download-rate.ts";
+import { closeProgress, continuedProgress } from "./task-progress.ts";
 
 const paused = (job: ChatJob) => job.phase === "paused";
 const totalBytes = (values: (number | undefined)[]): number | undefined => {
@@ -74,6 +75,7 @@ export class ChatBridge {
       job.attachmentDirectories = undefined; job.attachmentRoot = undefined;
       job.control = undefined;
       job.activity = undefined;
+      job.progress = job.priorProgress = undefined;
       revoked = true;
     }
     if (revoked) this.state.save();
@@ -141,7 +143,7 @@ export class ChatBridge {
       await this.applyControl(job);
       if (paused(job)) { await this.present(job); return; }
       if (!finished(job)) {
-        const result = await this.runtime.status(job.threadId!, this.requestId(job));
+        const result = await this.readStatus(job);
         job.phase = result.phase;
         job.activity = result.activity;
         if (result.phase === "completed") job.answer = result.text ?? "任务已完成。";
@@ -188,11 +190,17 @@ export class ChatBridge {
     }
     job.retries = 0;
     job.retryAt = 0;
-    if (delivered(job)) { job.answer = undefined; job.activity = undefined; job.outboundParts = undefined; job.message.text = ""; job.message.attachments = undefined; job.preparedAttachments = undefined; job.expandedAttachments = undefined; job.attachmentDirectories = undefined; job.attachmentRoot = undefined; }
+    if (delivered(job)) { job.answer = undefined; job.activity = undefined; job.progress = job.priorProgress = undefined; job.outboundParts = undefined; job.message.text = ""; job.message.attachments = undefined; job.preparedAttachments = undefined; job.expandedAttachments = undefined; job.attachmentDirectories = undefined; job.attachmentRoot = undefined; }
     this.state.save();
   }
 
   private requestId(job: ChatJob): string { return job.generation ? chatHash([job.id, String(job.generation)]) : job.id; }
+
+  private async readStatus(job: ChatJob) {
+    const result = await this.runtime.status(job.threadId!, this.requestId(job));
+    if (result.progress) job.progress = continuedProgress(job.priorProgress, result.progress);
+    return result;
+  }
 
   private requestText(job: ChatJob): string {
     const attachments = job.preparedAttachments ?? [];
@@ -221,7 +229,10 @@ export class ChatBridge {
     const action = job.control;
     if (!action) return;
     if (action === "resume") {
-      if (job.pausedSendId) job.generation = (job.generation ?? 0) + 1;
+      if (job.pausedSendId) {
+        job.generation = (job.generation ?? 0) + 1;
+        if (job.progress) job.priorProgress = job.progress = closeProgress(job.progress, "interrupted");
+      }
       if (job.pausedAt !== undefined) job.pausedMs = (job.pausedMs ?? 0) + Date.now() - job.pausedAt;
       job.pausedAt = undefined;
       job.resume = Boolean(job.pausedSendId); job.phase = "queued"; job.activity = undefined;
@@ -229,7 +240,7 @@ export class ChatBridge {
       if (["submitting", "working", "waiting"].includes(job.phase)) job.pausedSendId = this.requestId(job);
       if (job.phase === "submitting") await this.send(job);
       if (job.threadId && job.phase !== "queued" && job.phase !== "paused") {
-        const status = await this.runtime.status(job.threadId, this.requestId(job));
+        const status = await this.readStatus(job);
         if (["completed", "failed"].includes(status.phase) || status.phase === "stopped" && action !== "pause") {
           job.phase = status.phase; job.answer = status.text; job.control = undefined; this.state.save(); return;
         }
@@ -245,13 +256,19 @@ export class ChatBridge {
 
   private async present(job: ChatJob, download?: ChatTaskView["download"], force = false): Promise<boolean> {
     if (this.closed || !this.delivery.present || job.message.text === "/stop") return false;
+    const elapsed = Math.max(0, Math.floor(((job.pausedAt ?? job.descriptionWaitAt ?? Date.now()) - job.at - (job.pausedMs ?? 0)) / 1000));
+    const interrupted = paused(job) || job.phase === "stopped";
+    const progress = job.progress && (finished(job) || interrupted)
+      ? closeProgress(job.progress, interrupted ? "interrupted" : "unknown") : job.progress;
     const view: ChatTaskView = { id: job.id, revision: job.cardRevision ?? 0, phase: download ? "downloading" : job.phase,
-      title: job.message.text || (job.message.attachments ?? []).map(attachment => attachment.name).join("、"), elapsedSeconds: Math.max(0, Math.floor(((job.pausedAt ?? job.descriptionWaitAt ?? Date.now()) - job.at - (job.pausedMs ?? 0)) / 10_000) * 10),
+      title: job.message.text || (job.message.attachments ?? []).map(attachment => attachment.name).join("、"),
+      elapsedSeconds: elapsed,
+      ...(progress ? { progress } : {}),
       detail: job.phase === "waiting" ? job.activity ?? "需要在 OpenMausBot 中处理审批或补充信息。" : job.phase === "completed" ? "完整结果见下方回复。"
         : job.phase === "failed" ? job.attachmentFailure ? attachmentFailureText(job.attachmentFailure) : "任务未能完成，请在 OpenMausBot 中查看。" : job.phase === "awaiting_description" ? "附件已保存，请发送处理要求，或引用此附件说明要做什么。" : job.activity,
       ...(download ? { download } : {}), ...(job.threadId ? { url: this.runtime.conversationUrl(job.threadId) } : {}),
     };
-    const signature = chatHash([JSON.stringify(view)]);
+    const signature = chatHash([JSON.stringify({ ...view, elapsedSeconds: Math.floor(elapsed / 10) })]);
     if (signature === job.cardSignature || !force && download && Date.now() - (job.cardUpdatedAt ?? 0) < 2_000) return Boolean(job.cardMessageId);
     try {
       job.cardMessageId = await this.delivery.present(job.message, view, `${job.id}:card`, job.cardMessageId);
@@ -344,7 +361,7 @@ export class ChatBridge {
     if (target && !finished(target)) {
       if (target.phase === "submitting") await this.send(target);
       if (target.threadId && target.phase !== "queued") {
-        const status = await this.runtime.status(target.threadId, this.requestId(target));
+        const status = await this.readStatus(target);
         if (["completed", "failed", "stopped"].includes(status.phase)) {
           target.phase = status.phase;
           if (status.text) target.answer = status.text;
@@ -358,6 +375,7 @@ export class ChatBridge {
       target.phase = "stopped";
       await this.present(target);
       target.noticed = "stopped";
+      target.progress = target.priorProgress = undefined;
       target.answer = undefined;
       target.outboundParts = undefined;
       target.message.text = "";

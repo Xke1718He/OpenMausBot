@@ -106,6 +106,16 @@ it("delivers a run with over 500 large tool records after lookup errors and a co
   expect(compact).toMatchObject({ status: 200, body: { phase: "working" } });
   expect(Buffer.byteLength(JSON.stringify(compact.body))).toBeLessThan(6_000);
   expect(JSON.stringify(compact.body)).not.toMatch(/private-input|private-output/);
+  await expect.poll(async () => (await fx.snapshot()).body.progress?.total, { timeout: 10_000 }).toBe(550);
+  await fx.tick();
+  const cardId = fx.job.cardMessageId!;
+  const card = () => platform.cards.get(cardId)?.content;
+  expect(card()).toMatchObject({ body: { elements: expect.arrayContaining([
+    expect.objectContaining({ tag: "collapsible_panel", expanded: true }),
+  ]) } });
+  expect(JSON.stringify(card())).toContain("已省略前 538 个步骤");
+  expect(JSON.stringify(card())).toContain("analysis.py");
+  expect(JSON.stringify(card())).not.toMatch(/private-input|private-output/);
   expect((await fx.runtime.status(fx.job.threadId!, fx.job.id)).phase).toBe("working");
   fx.faults.push(413, 503, "json");
   for (let index = 0; index < 3; index++) {
@@ -123,6 +133,11 @@ it("delivers a run with over 500 large tool records after lookup errors and a co
   await expect.poll(async () => { await fx.tick(); return restored.jobs.every(delivered); }, { timeout: 15_000, interval: 100 }).toBe(true);
   await fx.tick();
   expect(restored.jobs[0]).toMatchObject({ phase: "completed", deliveredParts: 1 });
+  expect(restored.jobs[0]?.cardMessageId).toBe(cardId);
+  expect(card()).toMatchObject({ body: { elements: [expect.objectContaining({
+    tag: "collapsible_panel", expanded: false, header: expect.objectContaining({ title: expect.objectContaining({ content: expect.stringMatching(/任务已完成.*550 个步骤/) }) }),
+  })] } });
+  expect(JSON.stringify(card())).not.toMatch(/private-input|private-output|执行中/);
   expect(platform.replies.filter(reply => reply.messageId === fx.messageId && reply.text.startsWith("reply to:"))).toHaveLength(1);
 }, 40_000);
 
@@ -150,7 +165,10 @@ it("reports a proven execution failure and preserves exact Stop", async () => {
   const failed = await start([], true);
   failed.finish("fail");
   await expect.poll(async () => { await failed.tick(); return failed.job.phase; }, { timeout: 15_000, interval: 100 }).toBe("failed");
-  expect((await failed.snapshot()).body.phase).toBe("failed");
+  expect((await failed.snapshot()).body).toMatchObject({ phase: "failed", progress: { total: 0, steps: [] } });
+  expect(platform.cards.get(failed.job.cardMessageId!)?.content).toMatchObject({ body: { elements: expect.arrayContaining([
+    expect.objectContaining({ tag: "collapsible_panel", expanded: true }),
+  ]) } });
   const stopped = await start();
   await stopped.runtime.stop(stopped.job.threadId!, stopped.job.id);
   await expect.poll(async () => { await stopped.tick(); return stopped.job.phase; }, { timeout: 15_000, interval: 100 }).toBe("stopped");
