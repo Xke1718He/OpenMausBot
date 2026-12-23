@@ -18,6 +18,8 @@ export const feishuHttpInstance = axios as unknown as HttpInstance;
 const botSchema = z.object({ code: z.literal(0), bot: z.object({ open_id: z.string().regex(/^ou_[\w-]+$/), activate_status: z.literal(2) }) });
 export type FeishuApi = Pick<Client, "request" | "tokenManager"> & { im: { message: Pick<Client["im"]["message"], "reply" | "patch"> } };
 
+export class FeishuContactPermissionError extends Error {}
+
 export class FeishuTransport implements ChatDelivery {
   private readonly client: FeishuApi;
   private readonly socket: Pick<WSClient, "start" | "close">;
@@ -41,6 +43,21 @@ export class FeishuTransport implements ChatDelivery {
     });
   }
 
+  async accessApi(method: "GET" | "POST" | "PATCH", path: string, data?: unknown): Promise<unknown> {
+    let result: unknown;
+    try {
+      result = await this.client.request({ method, url: "/open-apis" + path, data, timeout: 10_000 });
+    } catch (error) {
+      const failure = z.object({ response: z.object({ data: z.object({ code: z.literal(99991672) }) }) }).safeParse(error);
+      if (path.startsWith("/contact/") && failure.success) throw new FeishuContactPermissionError();
+      throw error;
+    }
+    if (path.startsWith("/contact/") && z.object({ code: z.literal(99991672) }).safeParse(result).success) throw new FeishuContactPermissionError();
+    const parsed = z.object({ code: z.literal(0) }).safeParse(result);
+    if (!parsed.success) throw new Error("Feishu access API refused the request");
+    return result;
+  }
+
   async identity(): Promise<string> {
     let result: unknown;
     try { result = await this.client.request({ method: "GET", url: "/open-apis/bot/v3/info", timeout: 15_000 }); }
@@ -51,17 +68,20 @@ export class FeishuTransport implements ChatDelivery {
   }
 
   async start(handler: (event: unknown) => void | Promise<void>, control?: (input: ChatTaskControl) => "accepted" | "refused",
-    select?: (input: FeishuBotAction) => Promise<FeishuBotActionResult | null>): Promise<void> {
+    select?: (input: FeishuBotAction) => Promise<FeishuBotActionResult | null>, access?: (raw: unknown) => Promise<unknown>): Promise<void> {
     const dispatcher = new EventDispatcher({ logger: quietLogger }).register({
       "im.message.receive_v1": data => handler(data),
       "card.action.trigger": async (data: unknown) => {
+        const handled = await access?.(data);
+        if (handled) return handled;
         const selection = feishuBotAction(data);
         if (selection) {
+          const session = selection.action !== "select_bot" && selection.action !== "bot_page";
           try {
             const result = await select?.(selection);
             return result ? { toast: { type: "info", content: result.text }, card: { type: "raw", data: result.card } }
-              : { toast: { type: "error", content: "无法切换：仅发起人可选择，或此卡片已失效。请重新发送 /bot。" } };
-          } catch { return { toast: { type: "error", content: "无法切换 bot，请稍后重新发送 /bot。" } }; }
+              : { toast: { type: "error", content: session ? "会话卡片已失效或无权操作，请重新发送 /session。" : "无法切换：仅发起人可选择，或此卡片已失效。请重新发送 /bot。" } };
+          } catch { return { toast: { type: "error", content: session ? "无法管理会话，请稍后重新发送 /session。" : "无法切换 bot，请稍后重新发送 /bot。" } }; }
         }
         const input = feishuTaskControl(data);
         const accepted = input && control?.(input) === "accepted";

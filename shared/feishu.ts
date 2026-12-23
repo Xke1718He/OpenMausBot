@@ -1,8 +1,15 @@
+export const feishuDurations = ["1h", "1d", "7d", "30d", "permanent"] as const;
+export type FeishuDuration = typeof feishuDurations[number];
+export const defaultFeishuDuration: FeishuDuration = "7d";
+
 export type FeishuGroupAccess = "allowlist" | "everyone";
 
 /** Configuration entered on the Feishu card. Secret values are accepted only on writes and never returned. */
 export interface FeishuConnectionInput {
   displayName?: string;
+  administrators?: string[];
+  defaultDuration?: FeishuDuration;
+  accessPolicy?: "allowlist" | "approval" | "deny";
   appId: string;
   appSecret?: string;
   botId: string;
@@ -42,3 +49,13 @@ export interface FeishuConnectionList {
 
 export const FEISHU_SEARCH = "飞书 feishu lark larksuite messaging chat 消息 通讯";
 export const FEISHU_CATALOG_CARD = { slug: "feishu", categories: ["Communication"] };
+
+/** Display information fetched with this connection's Feishu credentials. */
+export interface FeishuPerson { id: string; name?: string; avatar?: string; department?: string; remark?: string }
+/** Durable access application, scoped to one saved connection. */
+export interface FeishuAccessRequest {
+  id: string; userId: string; at: number; state: "pending" | "approved" | "rejected" | "cancelled" | "expired" | "revoked" | "lapsed" | "renewed";
+  expiresAt?: number; renewal?: boolean;
+  decidedBy?: string; decidedAt?: number;
+}
+export interface FeishuPeople { allowedUsers: string[]; people: FeishuPerson[]; requests: FeishuAccessRequest[] }

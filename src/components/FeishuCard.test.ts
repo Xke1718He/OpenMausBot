@@ -35,6 +35,7 @@ beforeEach(() => {
   setLocale("en"); refuse = false;
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   fixture.api.mockReset().mockImplementation(async (_path: string, options?: RequestInit) => {
+    if (_path.endsWith("/people")) return { allowedUsers: status.configuration?.allowedUsers ?? [], people: [], requests: [] };
     if (options?.method === "PUT" || options?.method === "POST") {
       if (refuse) throw Object.assign(new Error("private vendor details"), { body: { code: "connection" } });
       const saved = JSON.parse(String(options.body));
@@ -122,7 +123,7 @@ it("saves and restores independent access switches for two groups without privat
     type(input("Allowed group"), "oc_group，oc_second");
   });
   await act(async () => button("Add group").click());
-  expect(button("Save and connect").disabled).toBe(true);
+  expect(button("Save and connect").disabled).toBe(false);
   expect(host.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("false");
   await act(async () => host.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
   expect(button("Save and connect").disabled).toBe(false);
@@ -225,7 +226,7 @@ it("shows mixed connection states and targets only the chosen app when editing o
   const first = { id: "first", state: "error", configuration: { ...configuration, displayName: "First" } };
   const second = { id: "second", state: "connected", configuration: { ...configuration, appId: "cli_fedcba9876543210", displayName: "Second", allowedUsers: ["ou_second"] } };
   const onConnection = vi.fn();
-  fixture.api.mockResolvedValue({ state: "connected", connections: [first, second] });
+  fixture.api.mockImplementation(async (path: string) => path.endsWith("/people") ? { allowedUsers: second.configuration.allowedUsers, people: [], requests: [] } : { state: "connected", connections: [first, second] });
   await act(async () => root.render(createElement(FeishuCard, { onConnection })));
   await settled();
   expect(onConnection).toHaveBeenLastCalledWith(true);
@@ -247,4 +248,158 @@ it("shows mixed connection states and targets only the chosen app when editing o
   expect(onConnection).toHaveBeenLastCalledWith(false);
   expect(host.querySelectorAll("[data-feishu-connection]")).toHaveLength(1);
   expect(button("Reconnect Feishu")).toBeTruthy();
+});
+
+it("uses local notes when contacts are unavailable and reveals IDs only on expansion", async () => {
+  const original = fixture.api.getMockImplementation()!;
+  fixture.api.mockImplementation(async (path: string, options?: RequestInit) => {
+    if (path.endsWith("/people")) return { allowedUsers: status.configuration?.allowedUsers ?? [], people: [{ id: "ou_owner", remark: "Night shift" }, { id: "ou_directory", name: "Directory only" }], requests: [] };
+    if (path.includes("/profile?")) throw new Error("Contacts unavailable");
+    return original(path, options);
+  });
+  await mount({ state: "connected", saved: true, configuration: { ...configuration, allowedUsers: ["ou_owner", "ou_other"] } });
+  await act(async () => button("Feishu options").click());
+  await act(async () => document.querySelector<HTMLElement>('[data-menu-key="edit"]')!.click());
+  await settled();
+  const people = host.querySelector("[data-feishu-people]")!;
+  expect(people.textContent).toContain("Night shift");
+  expect(people.textContent).toContain("Name unavailable");
+  expect(people.textContent).toContain("Check contact permissions");
+  expect(people.textContent).not.toContain("ou_owner");
+  expect(people.textContent).not.toContain("Directory only");
+  await act(async () => people.querySelector<HTMLButtonElement>('[data-feishu-id="ou_owner"] button')!.click());
+  expect(people.textContent).toContain("ou_owner");
+  expect(people.textContent).not.toContain("ou_other");
+});
+
+it.each(["denied", "empty"])("explains a %s contact lookup with app identity permissions", async mode => {
+  const original = fixture.api.getMockImplementation()!;
+  fixture.api.mockImplementation(async (path: string, options?: RequestInit) => {
+    if (!path.includes("/profile?")) return original(path, options);
+    if (mode === "denied") throw Object.assign(new Error("Denied"), { body: { code: "contact_permission" } });
+    return { id: "ou_owner" };
+  });
+  await mount({ state: "connected", saved: true, configuration });
+  await act(async () => button("Feishu options").click());
+  await act(async () => document.querySelector<HTMLElement>('[data-menu-key="edit"]')!.click());
+  await settled();
+  const people = host.querySelector("[data-feishu-people]")!;
+  expect(people.textContent).toContain("contact:user.base:readonly");
+  expect(people.textContent).toContain(mode === "denied" ? "99991672" : "returned no name");
+});
+
+it("finds a person beyond 25 departments and a second page with a single query", async () => {
+  const original = fixture.api.getMockImplementation()!;
+  const pages: string[] = [];
+  fixture.api.mockImplementation(async (path: string, options?: RequestInit) => {
+    const url = new URL(path, "http://fixture");
+    const department = url.searchParams.get("department");
+    if (url.pathname.endsWith("/departments")) {
+      return { departments: department === "0" ? Array.from({ length: 30 }, (_, i) => ({ open_department_id: "od_" + i, name: "Team " + i })) : [] };
+    }
+    if (url.pathname.endsWith("/directory")) {
+      const token = url.searchParams.get("pageToken");
+      pages.push(department + "/" + token);
+      if (department === "od_29") return token ? { people: [{ id: "ou_last", name: "Last Person" }] } : { people: [], hasMore: true, pageToken: "second" };
+      return { people: [] };
+    }
+    return original(path, options);
+  });
+  await mount({ state: "connected", saved: true, configuration });
+  await act(async () => button("Feishu options").click());
+  await act(async () => document.querySelector<HTMLElement>('[data-menu-key="edit"]')!.click());
+  vi.useFakeTimers();
+  try {
+    await act(async () => button("Add from directory").click());
+    await act(async () => type(input("Search directory"), "Last Person"));
+    for (let n = 0; n < 40; n++) await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(pages).toContain("od_29/second");
+    expect(host.querySelector("[data-feishu-directory]")?.textContent).toContain("Last Person");
+    expect(host.querySelector("[data-feishu-directory]")?.textContent).toContain("Team 29");
+    await act(async () => type(input("Search directory"), "absent"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(host.querySelector("[data-feishu-directory]")?.textContent).toContain("No matching people");
+    expect(pages).toHaveLength(32);
+  } finally { vi.useRealTimers(); }
+});
+
+it("retries a temporary directory failure and stops on a repeated page token", async () => {
+  const original = fixture.api.getMockImplementation()!;
+  const tokens: string[] = [];
+  fixture.api.mockImplementation(async (path: string, options?: RequestInit) => {
+    const url = new URL(path, "http://fixture");
+    if (url.pathname.endsWith("/departments")) return { departments: [] };
+    if (!url.pathname.endsWith("/directory")) return original(path, options);
+    const token = url.searchParams.get("pageToken") ?? "";
+    tokens.push(token);
+    if (tokens.length === 1) throw new Error("Temporary disconnect");
+    return { people: [{ id: "ou_found", name: "Found Person" }], hasMore: true, pageToken: "same" };
+  });
+  await mount({ state: "connected", saved: true, configuration });
+  await act(async () => button("Feishu options").click());
+  await act(async () => document.querySelector<HTMLElement>('[data-menu-key="edit"]')!.click());
+  vi.useFakeTimers();
+  try {
+    await act(async () => button("Add from directory").click());
+    await act(async () => type(input("Search directory"), "Found"));
+    for (let i = 0; i < 6; i++) await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(tokens).toEqual(["", "", "same"]);
+    expect(host.querySelector("[data-feishu-directory]")?.textContent).toContain("Found Person");
+    expect(host.querySelector("[data-feishu-directory] [role=alert]")).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+});
+
+it("syncs external approvals and revocations without dropping unsaved people", async () => {
+  const original = fixture.api.getMockImplementation()!;
+  let allowedUsers = ["ou_owner"];
+  fixture.api.mockImplementation(async (path: string, options?: RequestInit) => {
+    if (path.endsWith("/people")) return { allowedUsers, people: [{ id: "ou_guest", name: "New colleague" }], requests: [] };
+    return original(path, options);
+  });
+  await mount({ state: "connected", saved: true, configuration });
+  await act(async () => button("Feishu options").click());
+  vi.useFakeTimers();
+  try {
+    await act(async () => document.querySelector<HTMLElement>('[data-menu-key="edit"]')!.click());
+    await act(async () => type(input("Allowed user"), "ou_draft"));
+    await act(async () => button("Add user").click());
+    const row = () => host.querySelector('[data-feishu-id="ou_guest"]');
+    expect(row()).toBeNull();
+    allowedUsers = ["ou_owner", "ou_guest"];
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(row()?.textContent).toContain("New colleague");
+    expect(row()?.textContent).not.toContain("Unsaved");
+    allowedUsers = ["ou_owner"];
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(row()).toBeNull();
+    expect(host.querySelector('[data-feishu-id="ou_draft"]')?.textContent).toContain("Unsaved");
+  } finally { vi.useRealTimers(); }
+});
+
+it("shows remaining access and applies the selected connection's renewal term immediately", async () => {
+  const original = fixture.api.getMockImplementation()!;
+  const now = Date.now();
+  const people = {
+    allowedUsers: ["ou_owner"],
+    people: [{ id: "ou_owner", name: "Eve" }, { id: "ou_past", name: "Sam" }, { id: "ou_admin", name: "Admin" }],
+    requests: [
+      { id: "active", userId: "ou_owner", state: "approved", at: now, expiresAt: now + 3600000 },
+      { id: "expired", userId: "ou_past", state: "lapsed", at: now - 5000, expiresAt: now - 1000 },
+    ],
+  };
+  fixture.api.mockImplementation(async (path: string, options?: RequestInit) => {
+    if (path.endsWith("/people") || path.endsWith("/grant")) return people;
+    return original(path, options);
+  });
+  await mount({ state: "connected", saved: true, configuration: { ...configuration, administrators: ["ou_admin"], accessPolicy: "approval", defaultDuration: "30d" } });
+  await act(async () => button("Feishu options").click());
+  await act(async () => document.querySelector<HTMLElement>('[data-menu-key="edit"]')!.click());
+  const row = (id: string) => host.querySelector<HTMLElement>(`[data-feishu-id="${id}"]`)!;
+  expect(row("ou_owner").textContent).toContain("min left");
+  expect(row("ou_past").textContent).toContain("Access expired");
+  await act(async () => row("ou_owner").querySelector("button")!.click());
+  await act(async () => button("Extend access").click());
+  expect(fixture.api.mock.calls.find(([path]) => path.endsWith("/grant"))?.[1]?.body).toBe(JSON.stringify({ id: "ou_owner", duration: "30d" }));
+  await act(async () => row("ou_past").querySelector("button")!.click());
+  expect(button("Grant again")).toBeTruthy();
 });

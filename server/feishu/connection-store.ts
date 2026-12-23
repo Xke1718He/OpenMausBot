@@ -1,3 +1,4 @@
+import { accessDataSchema } from "./access-record.ts";
 import { randomBytes } from "node:crypto";
 import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ export const connectionInputSchema = feishuConfigSchema.omit({ appSecretEnv: tru
 const legacyRecord = z.object({
   configuration: connectionInputSchema.omit({ appSecret: true }), appSecret: z.string().min(1), token: z.string().min(1), sessionId: z.string().min(1),
 }).strict();
-const recordSchema = legacyRecord.extend({ id: z.union([z.uuid(), z.literal("legacy")]) });
+const recordSchema = legacyRecord.extend({ accessData: accessDataSchema.optional(), id: z.union([z.uuid(), z.literal("legacy")]) });
 const recordsSchema = z.array(recordSchema).refine(records =>
   new Set(records.map(item => item.id)).size === records.length &&
   new Set(records.map(item => item.configuration.appId.toLowerCase())).size === records.length);

@@ -1,7 +1,8 @@
 import { z } from "zod";
-import { ChatRuntimeError, type ChatAttachment, type ChatDownloadedAttachment, type ChatRuntime, type ChatStoredAttachment } from "./contracts.ts";
+import { ChatRuntimeError, MissingConversationError, type ChatAttachment, type ChatDownloadedAttachment, type ChatRuntime, type ChatStoredAttachment } from "./contracts.ts";
 import { Readable } from "node:stream";
 import type { ApprovalMode } from "../../shared/approval-mode.ts";
+import { historySchema, type HistoryPosition } from "./history.ts";
 import { ownedSendSnapshotSchema } from "./owned-send.ts";
 import { taskProgressSchema } from "./task-progress.ts";
 
@@ -45,9 +46,26 @@ export class OpenMausBotChatRuntime implements ChatRuntime {
     return environment.environmentId;
   }
 
-  async createConversation(title: string): Promise<string> {
+  async createConversation(title?: string): Promise<string> {
     const result = z.object({ task: z.object({ threadId: id }) }).parse(await this.request("POST", `/api/bots/${this.botId}/tasks`, { title, select: false }));
     return result.task.threadId;
+  }
+
+  async conversationCatalog() {
+    const task = z.object({ threadId: id, title: z.string() });
+    const { bot } = z.object({ bot: z.object({ id: z.literal(this.botId), name: z.string(), tasks: z.array(task).default([]) }) })
+      .parse(await this.request("GET", `/api/bots/${this.botId}?messages=0`));
+    return { name: bot.name, titles: new Map(bot.tasks.map(item => [item.threadId, item.title])) };
+  }
+
+  async conversationHistory(threadId: string, { page, count, anchor }: HistoryPosition) {
+    const query = new URLSearchParams({ threadId: id.parse(threadId), history: String(page), count: String(count) });
+    if (anchor) query.set("anchor", anchor);
+    return historySchema.parse(await this.request("GET", `/api/bots/${this.botId}/messages/owned?${query}`));
+  }
+
+  async renameConversation(threadId: string, title: string): Promise<void> {
+    await this.request("PATCH", `/api/bots/${this.botId}/tasks/${id.parse(threadId)}`, { title });
   }
 
   async listBots(): Promise<{ id: string; name: string; title?: string; description?: string }[]> {
@@ -124,10 +142,11 @@ export class OpenMausBotChatRuntime implements ChatRuntime {
     return z.object({ path: z.string().min(1) }).parse(await this.request("POST", `/api/feishu/directories${query}`, { batchId, directories })).path;
   }
 
-  async send(threadId: string, sendId: string, text: string, leaf: string | null, approvalMode?: ApprovalMode, attachmentContext?: { directory?: string }): Promise<void> {
+  async send(threadId: string, sendId: string, text: string, leaf: string | null, approvalMode?: ApprovalMode, attachmentContext?: { directory?: string }, skipConversationRecall?: boolean): Promise<void> {
     await this.request("POST", `/api/bots/${this.botId}/messages/${approvalMode ? "owned" : "guarded"}`, {
       threadId, sendId, text, expectedActiveLeafId: leaf, expectedApprovalMode: approvalMode ?? "ask",
       ...(attachmentContext ? { attachmentContext } : {}),
+      ...(approvalMode && skipConversationRecall ? { skipConversationRecall: true } : {}),
     });
   }
 
@@ -185,6 +204,9 @@ export class OpenMausBotChatRuntime implements ChatRuntime {
     } catch { throw new ChatRuntimeError("OpenMausBot could not be reached", true); }
     const result: unknown = await response.json();
     if (!response.ok) {
+      if (response.status === 404 && method === "GET" && z.object({ error: z.literal("no such conversation") }).safeParse(result).success) {
+        throw new MissingConversationError();
+      }
       const code = z.object({ code: z.string().optional() }).safeParse(result);
       const retryable = response.status >= 500 || response.status === 429 ||
         response.status === 409 && code.success && code.data.code === "guarded_busy";

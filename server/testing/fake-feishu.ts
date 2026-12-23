@@ -37,6 +37,8 @@ export class FakeFeishu {
   private origin = "";
   readonly cli = new LarkCliFixture();
   failNextReply = false;
+  failContacts = false;
+  readonly accessMessages: { userId: string; messageId: string; type: string; content: string }[] = [];
 
   constructor() {
     this.server = createServer(async (req, res) => {
@@ -58,6 +60,36 @@ export class FakeFeishu {
         if (!entry || entry.status) return answer(entry?.status ?? 404, { code: entry?.status === 403 ? 234009 : 234005 });
         const count = (items: unknown[]): number => items.reduce<number>((total, item) => total + 1 + count((item as { children?: unknown[] }).children ?? []), 0);
         return answer(200, { code: 0, data: { items: entry.items, all_count: entry.all_count ?? count(entry.items) + 1 } });
+      }
+      if (req.url?.startsWith("/open-apis/contact/v3/")) {
+        if (this.failContacts) return answer(403, { code: 99991672 });
+        const user = (id: string) => ({ open_id: id, name: id === "ou_admin" ? "Fixture Admin" : id === "ou_dev" ? "周明" : id === "ou_ops" ? "林晓" : "Fixture Applicant", department_ids: id === "ou_ops" ? ["od_ops"] : [] });
+        if (req.url.includes("/departments/od_ops?")) return answer(200, { code: 0, data: { department: { name: "运维部" } } });
+        if (req.url.includes("/children")) {
+          const department = req.url.split("/departments/")[1]?.split("/")[0];
+          const items = department === "0" ? [{ open_department_id: "od_rd", name: "研发中心" }, { open_department_id: "od_ops", name: "运维部" }] :
+            department === "od_rd" ? [{ open_department_id: "od_platform", name: "平台组" }] : [];
+          return answer(200, { code: 0, data: { items, has_more: false } });
+        }
+        if (req.url.includes("find_by_department")) {
+          const params = new URL(req.url, "http://fixture").searchParams;
+          const department = params.get("department_id");
+          const page = params.get("page_token");
+          const items = department === "0" ? [user("ou_admin")] : department === "od_ops" ? [user("ou_ops")] :
+            department === "od_platform" ? [user(page ? "ou_dev" : "ou_applicant")] : [];
+          const more = department === "od_platform" && !page;
+          return answer(200, { code: 0, data: { items, has_more: more, page_token: more ? "next" : undefined } });
+        }
+        if (req.url.includes("/users/")) return answer(200, { code: 0, data: { user: user(decodeURIComponent(req.url.split("/users/")[1]!.split("?")[0]!)) } });
+      }
+      if (req.method === "POST" && req.url?.startsWith("/open-apis/im/v1/messages?")) {
+        const uuid = String(body.uuid), messageId = this.sent.get(uuid) ?? `om_access_${this.sent.size}`;
+        if (!this.sent.has(uuid)) {
+          this.sent.set(uuid, messageId);
+          this.accessMessages.push({ userId: String(body.receive_id), messageId, type: String(body.msg_type), content: String(body.content) });
+          if (body.msg_type === "interactive") this.cards.set(messageId, { sourceId: String(body.receive_id), content: JSON.parse(String(body.content)) });
+        }
+        return answer(200, { code: 0, data: { message_id: messageId } });
       }
       const patch = /^\/open-apis\/im\/v1\/messages\/([^/?]+)$/.exec(req.url ?? "");
       if (req.method === "PATCH" && patch && req.headers.authorization === "Bearer fake-tenant") {

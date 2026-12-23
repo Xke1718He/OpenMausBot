@@ -1,3 +1,5 @@
+import { activeFeishuUsers } from "./access.ts";
+import type { FeishuAccessData } from "./access-record.ts";
 import { randomUUID } from "node:crypto";
 import type { FeishuConnectionInput, FeishuConnectionList, FeishuConnectionStatus } from "../../shared/feishu.ts";
 import type { SessionRegistry } from "../sessions.ts";
@@ -24,7 +26,7 @@ export function createFeishuService(deps: {
   store: FeishuConnectionStore;
   sessions: Pick<SessionRegistry, "issue" | "revoke" | "isLive">;
   enabled(): boolean;
-  start(record: FeishuConnectionRecord, onState: (state: FeishuConnectionPhase) => void): Promise<RunningFeishuConnection>;
+  start(record: FeishuConnectionRecord, onState: (state: FeishuConnectionPhase) => void, updateAccess: (data: FeishuAccessData, users: string[]) => void): Promise<RunningFeishuConnection>;
 }) {
   let entries = new Map<string, Connection>();
   const pending = new Map<string, FeishuConnectionRecord>();
@@ -37,7 +39,7 @@ export function createFeishuService(deps: {
   const list = (): FeishuConnectionList => {
     const enabled = deps.enabled();
     const connections: FeishuConnectionList["connections"] = Array.from(entries.values(), ({ record, phase }) => ({
-      id: record.id, configuration: record.configuration,
+      id: record.id, configuration: { ...record.configuration, allowedUsers: activeFeishuUsers(record) },
       state: !enabled ? "blocked" : !deps.sessions.isLive(record.sessionId) ? "error" : phase,
     }));
     const state = !enabled ? "blocked" : unreadable ? "error" : connections.some(item => item.state === "connected") ? "connected"
@@ -61,6 +63,11 @@ export function createFeishuService(deps: {
     entry.phase = "connecting";
     entry.running = await deps.start(entry.record, next => {
       if (!closed && generation === entry.generation) entry.phase = next;
+    }, (data, users) => {
+      if (closed || !deps.enabled() || entries.get(entry.record.id) !== entry || pending.has(entry.record.id) || !deps.sessions.isLive(entry.record.sessionId)) throw new FeishuServiceError("busy");
+      const next = { ...entry.record, configuration: { ...entry.record.configuration, allowedUsers: users }, accessData: data };
+      deps.store.write(Array.from(entries.values(), value => value === entry ? next : value.record));
+      Object.assign(entry.record, next);
     });
     if (closed) { await stop(entry); throw new FeishuServiceError("blocked"); }
   };
@@ -84,6 +91,12 @@ export function createFeishuService(deps: {
 
   return {
     status, list,
+    access(id: string) {
+      if (closed || !deps.enabled()) throw new FeishuServiceError("blocked");
+      const entry = target(id);
+      if (!deps.sessions.isLive(entry.record.sessionId) || !entry.running?.access) throw new FeishuServiceError("connection");
+      return entry.running.access;
+    },
     singleId(): string | undefined {
       if (entries.size > 1 || pending.size) throw new FeishuServiceError("busy");
       return entries.keys().next().value;
@@ -104,14 +117,24 @@ export function createFeishuService(deps: {
       const parsed = connectionInputSchema.safeParse(input);
       if (!parsed.success) throw new FeishuServiceError("configuration");
       const { appSecret, ...configuration } = parsed.data;
+      if (configuration.accessPolicy === "approval" && !configuration.administrators?.length) throw new FeishuServiceError("configuration");
       const duplicate = (record: FeishuConnectionRecord) => record.id !== id && record.configuration.appId.toLowerCase() === configuration.appId.toLowerCase();
       if ([...entries.values()].some(entry => duplicate(entry.record)) || [...pending.values()].some(duplicate)) throw new FeishuServiceError("duplicate");
       const sameApp = saved?.configuration.appId === configuration.appId && saved.configuration.domain === configuration.domain;
+      if (sameApp && saved.accessData) {
+        const active = activeFeishuUsers(saved);
+        const grants = saved.accessData.requests.filter(r => r.state === "approved" || r.state === "lapsed");
+        const managed = new Set(grants.map(r => r.userId));
+        configuration.allowedUsers = [...new Set([
+          ...configuration.allowedUsers.filter(id => !managed.has(id)),
+          ...active.filter(id => managed.has(id)),
+        ])];
+      }
       const secret = appSecret || (sameApp ? saved.appSecret : "");
       if (!secret) throw new FeishuServiceError("configuration");
       const reuse = sameApp && saved.configuration.botId === configuration.botId && deps.sessions.isLive(saved.sessionId);
       const issued = reuse ? { token: saved.token, session: { id: saved.sessionId } } : deps.sessions.issue({ label: "Feishu connector", scopes: ["admin", "client"], ...owner });
-      const record = { id: id ?? randomUUID(), configuration, appSecret: secret, token: issued.token, sessionId: issued.session.id };
+      const record = { ...(sameApp ? { accessData: saved.accessData } : {}), id: id ?? randomUUID(), configuration, appSecret: secret, token: issued.token, sessionId: issued.session.id };
       const next = connection(record);
       pending.set(record.id, record);
       try {

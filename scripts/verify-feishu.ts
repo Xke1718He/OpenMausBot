@@ -13,7 +13,7 @@ try {
   ui = await mountPreview(fx.fixture, {
     entry: "/scripts/testing/whop-preview.tsx", route: "/__feishu.html", title: "Isolated Feishu connection",
     extraRoutes: [
-      { path: /^\/api\/feishu\/connections(?:\/[^/]+)?$/, handler: (req, res) => fx.route(req, res) },
+      { path: /^\/api\/feishu\/connections(?:\/[^/]+(?:\/[^/]+)?)?$/, handler: (req, res) => fx.route(req, res) },
       { path: "/api/connectors/catalog", handler: (_req, res) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ configured: true, mode: "self-hosted", source: "api", cards: [
         { slug: "slack", label: "Slack", blurb: "Channels and messages", logo: null, domain: "slack.com", categories: ["Communication"] },
       ] })) },
@@ -116,6 +116,8 @@ try {
   await shot("06-saved-secret-midnight");
   await page.evaluate(() => document.documentElement.setAttribute("data-skin", "daylight"));
   await shot("06-saved-secret-daylight");
+  await card.getByText("Add users by ID", { exact: true }).click();
+  await card.getByText("Group access (2)", { exact: true }).click();
   assert.equal(await users.inputValue(), "");
   assert.equal(await card.locator('[data-feishu-id-list="user"] [data-feishu-id]').count(), 4);
   assert.equal(await groupAccess.getAttribute("aria-checked"), "true");
@@ -180,13 +182,98 @@ try {
   const ops = rows.filter({ hasText: "运维助手" });
   await ops.getByRole("button", { name: /连接选项/ }).click();
   await page.locator('[role="menuitem"][data-menu-key="edit"]').click();
-  await card.locator('[data-feishu-id="ou_ops"]').waitFor();
+  const opsPerson = card.locator('[data-feishu-id="ou_ops"]');
+  await opsPerson.getByText("林晓").waitFor();
+  await opsPerson.getByText("运维部").waitFor();
+  assert.equal((await opsPerson.innerText()).includes("ou_ops"), false);
+  await opsPerson.scrollIntoViewIfNeeded();
+  await shot("10-profile-narrow");
   assert.equal(await card.locator('[data-feishu-id="ou_alice"]').count(), 0);
   await card.getByRole("button", { name: /应用凭证/ }).click();
   await card.getByLabel("连接名称（选填）").fill("运维助手 2");
+  await card.getByRole("button", { name: "从通讯录添加", exact: true }).click();
+  const directory = card.locator("[data-feishu-directory]");
+  const directorySearch = directory.getByRole("textbox");
+  await directorySearch.fill("周明");
+  await directory.getByText("研发中心 / 平台组").waitFor();
+  await directory.getByRole("button", { name: "添加用户", exact: true }).click();
+  await directory.getByText("已在列表").waitFor();
+  assert.equal(await directory.getByText("设为管理员").count(), 0);
+  await directorySearch.fill("");
+  await directory.getByRole("button", { name: "研发中心" }).click();
+  await directory.getByRole("button", { name: "平台组" }).click();
+  await directory.getByText("周明").waitFor();
+  await directory.scrollIntoViewIfNeeded();
+  assert.ok(await card.evaluate((element: HTMLElement) => element.scrollWidth <= element.clientWidth));
+  await shot("10-directory-narrow");
+  await directory.getByRole("button", { name: "研发中心" }).click();
+  assert.equal(await directory.getByText("周明").count(), 0);
+  await directory.getByRole("button", { name: "研发中心" }).click();
+  await directory.getByText("周明").waitFor();
+  await directory.locator("li").filter({ hasText: "Fixture Admin" }).getByRole("button", { name: "添加用户" }).click();
+  await card.getByRole("button", { name: "返回人员列表", exact: true }).click();
+  const adminRow = card.locator('[data-feishu-id="ou_admin"]');
+  await adminRow.getByRole("button", { name: /Fixture Admin/ }).click();
+  await adminRow.getByRole("button", { name: "设为管理员" }).click();
+  await card.getByRole("button", { name: "新用户访问方式", exact: true }).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(350);
+  await card.getByRole("button", { name: "新用户访问方式", exact: true }).press("Home");
+  await page.getByRole("listbox", { name: "新用户访问方式" }).press("ArrowDown");
+  await page.getByRole("listbox", { name: "新用户访问方式" }).press("Enter");
   await save.click();
   await ops.getByText("运维助手 2").waitFor();
   assert.deepEqual(fx.service.list().connections.map(item => item.configuration.displayName), ["研发助手", "运维助手 2"]);
+  const approvalConnection = fx.service.list().connections[1]!;
+  assert.deepEqual(approvalConnection.configuration.allowedUsers, ["ou_ops", "ou_dev", "ou_admin"]);
+  assert.deepEqual(approvalConnection.configuration.administrators, ["ou_admin"]);
+  assert.equal(approvalConnection.configuration.accessPolicy, "approval");
+  await fx.platforms.get(approvalConnection.configuration.appId)!.emit({ sender: { sender_type: "user", sender_id: { open_id: "ou_applicant" } }, message: { message_id: "om_ui_apply", chat_id: "oc_ui_apply", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "UI access request" }) } });
+  await ops.getByRole("button", { name: /连接选项/ }).click();
+  await page.locator('[role="menuitem"][data-menu-key="edit"]').click();
+  await card.getByRole("radio", { name: "待审批", exact: true }).click();
+  await card.getByRole("button", { name: "允许访问", exact: true }).waitFor();
+  await page.waitForTimeout(1500);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => document.documentElement.setAttribute("data-skin", "daylight"));
+  await card.locator("[data-feishu-people]").scrollIntoViewIfNeeded();
+  await shot("11-access-pending-daylight");
+  await card.getByRole("button", { name: "允许访问", exact: true }).click();
+  await card.getByRole("radio", { name: "审批记录", exact: true }).click();
+  await card.getByText("已通过", { exact: false }).waitFor();
+  assert.ok(fx.service.list().connections[1]!.configuration.allowedUsers.includes("ou_applicant"));
+  await shot("12-access-approved-daylight");
+  await page.evaluate(() => document.documentElement.setAttribute("data-skin", "midnight"));
+  await card.locator("[data-feishu-people]").evaluate((element: HTMLElement) => element.scrollIntoView({ block: "start" }));
+  await shot("12-access-approved-midnight");
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(await card.evaluate((element: HTMLElement) => element.scrollWidth <= element.clientWidth), true);
+  await card.locator("[data-feishu-people]").evaluate((element: HTMLElement) => element.scrollIntoView({ block: "start" }));
+  await shot("12-access-approved-narrow");
+  await card.getByRole("radio", { name: "人员", exact: true }).click();
+  const applicant = card.locator('[data-feishu-id="ou_applicant"]');
+  await applicant.getByRole("button", { name: /Fixture Applicant/ }).click();
+  await applicant.getByRole("textbox").fill("测试同事");
+  await applicant.getByRole("button", { name: "保存备注" }).click();
+  await applicant.getByText("测试同事", { exact: true }).waitFor();
+  await applicant.getByRole("button", { name: /Fixture Applicant/ }).click();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.evaluate(() => document.documentElement.setAttribute("data-skin", "daylight"));
+  await card.locator("[data-feishu-people]").evaluate((element: HTMLElement) => element.scrollIntoView({ block: "start" }));
+  await shot("13-profile-daylight");
+  const platform = fx.platforms.get(approvalConnection.configuration.appId)!;
+  await platform.emit({ sender: { sender_type: "user", sender_id: { open_id: "ou_remote" } }, message: { message_id: "om_remote", chat_id: "oc_remote", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "Card approval" }) } });
+  const remote = fx.service.access(approvalConnection.id).list().requests.find(item => item.userId === "ou_remote")!;
+  const adminCard = () => platform.accessMessages.find(message => message.userId === "ou_admin" && message.content.includes(remote.id));
+  for (let i = 0; i < 50 && !adminCard(); i++) await page.waitForTimeout(100);
+  assert.ok(adminCard());
+  const remoteRow = card.locator('[data-feishu-id="ou_remote"]');
+  assert.equal(await remoteRow.count(), 0);
+  const decision = JSON.parse(adminCard()!.content).body.elements.at(-1).columns[0].elements[0].behaviors[0].value;
+  await platform.click(adminCard()!.messageId, "ou_admin", "oc_admin", decision);
+  await remoteRow.getByText("已授权").waitFor({ timeout: 4000 });
+  fx.service.access(approvalConnection.id).revoke("ou_remote");
+  await remoteRow.waitFor({ state: "detached", timeout: 4000 });
+  await card.getByRole("button", { name: "取消", exact: true }).click();
   await ops.getByRole("button", { name: /连接选项/ }).click();
   await page.locator('[role="menuitem"][data-menu-key="disconnect"]').click();
   await options.waitFor();

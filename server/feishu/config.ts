@@ -1,3 +1,4 @@
+import { feishuDurations } from "../../shared/feishu.ts";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { isAbsolute } from "node:path";
@@ -12,6 +13,9 @@ const publicOrigin = z.string().url().refine(value => {
 
 /** Configuration for `openmausbot feishu --config FILE`. Secrets are read only from the named environment variables. */
 export const feishuConfigSchema = z.object({
+  administrators: z.array(userId).max(20).optional(),
+  defaultDuration: z.enum(feishuDurations).optional(),
+  accessPolicy: z.enum(["allowlist", "approval", "deny"]).optional(),
   appId: z.string().regex(/^cli_[0-9a-fA-F]{16}$/),
   appSecretEnv: envName.default("FEISHU_APP_SECRET"),
   tokenEnv: envName.default("OPENMAUSBOT_TOKEN"),

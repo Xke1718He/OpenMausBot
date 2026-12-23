@@ -51,7 +51,7 @@ it("refuses bad credentials, connects with sealed credentials, then receives and
   } });
   await expect.poll(() => fx.platform.replies.some(reply => reply.messageId === "om_settings" && reply.text === "Feishu fixture answer"), { timeout: 20_000, interval: 100 }).toBe(true);
   const { bot } = await fx.api("GET", `/api/bots/${configuration.botId}?messages=0`);
-  const task = bot.tasks.find((task: { title: string }) => task.title.startsWith("feishu DM:"));
+  const task = bot.tasks.find((task: { title: string }) => task.title === "Managed fixture request");
   expect(task.approvalMode).toBe("full");
   const page = await fx.api("GET", `/api/threads/${task.threadId}/messages?limit=100`);
   const line = page.messages.find((message: { role: string }) => message.role === "user");
@@ -222,7 +222,7 @@ it("routes the same chat and message IDs to two independent apps and disconnects
   expect(other.replies.some(reply => reply.messageId === "om_denied")).toBe(false);
   for (const [botId, title] of [[first.botId, "First app turn"], [second.botId, "Second app turn"]]) {
     const { bot } = await fx.api("GET", `/api/bots/${botId}?messages=0`);
-    expect(bot.tasks.filter((task: { title: string }) => task.title.includes("app turn"))).toMatchObject([{ title: `feishu DM: ${title}` }]);
+    expect(bot.tasks.filter((task: { title: string }) => task.title.includes("app turn"))).toMatchObject([{ title }]);
   }
   expect((await request("PUT", { ...b.configuration, displayName: "Updated" }, b.id)).value.connections[1]!.configuration.displayName).toBe("Updated");
   expect((await request("DELETE", undefined, a.id)).value.connections).toMatchObject([{ id: b.id, state: "connected" }]);
@@ -231,4 +231,78 @@ it("routes the same chat and message IDs to two independent apps and disconnects
   await other.emit(event("ou_bob", "Still active", "om_remaining"));
   await expect.poll(() => answered(other, "om_remaining"), { timeout: 20_000 }).toBe(true);
   expect((await request("DELETE", undefined, b.id)).value.connections).toEqual([]);
+}, 55_000);
+
+it("approves a new private sender through the selected admin, persists identity and updates access without restarting the listener", async () => {
+  const connected = await call("PUT", { ...configuration, allowedUsers: [], allowedChats: [], administrators: ["ou_admin"], accessPolicy: "approval", appSecret: FEISHU_FIXTURE_SECRET });
+  expect(connected.status).toBe(200);
+  const record = fx.service.list().connections[0]!;
+  const access = fx.service.access(record.id);
+  fx.platform.failContacts = true;
+  try {
+    const denied = await fetch(base + "/connections/" + record.id + "/profile?id=ou_applicant");
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ code: "contact_permission" });
+  } finally {
+    fx.platform.failContacts = false;
+  }
+  expect((await access.directory()).people).toContainEqual({ id: "ou_admin", name: "Fixture Admin", avatar: undefined });
+  expect(access.list().people).toEqual([]);
+  const raw = (id: string, sender = "ou_applicant") => ({ sender: { sender_type: "user", sender_id: { open_id: sender } }, message: { message_id: id, chat_id: "oc_applicant", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "Access fixture request" }) } });
+  await fx.platform.emit(raw("om_access_request"));
+  await fx.platform.emit(raw("om_access_duplicate"));
+  expect(access.list().requests).toHaveLength(1);
+  expect(fx.platform.replies.some(reply => reply.messageId.startsWith("om_access"))).toBe(false);
+  await expect.poll(() => fx.platform.accessMessages.filter(message => message.type === "interactive").length, { timeout: 15_000 }).toBe(2);
+  expect(access.list().people).toContainEqual(expect.objectContaining({ id: "ou_applicant", name: "Fixture Applicant" }));
+  const request = access.list().requests[0]!;
+  const card = fx.platform.accessMessages.find(message => message.userId === "ou_admin" && message.type === "interactive")!;
+  const actions = JSON.parse(card.content).body.elements.at(-1);
+  expect(actions).toMatchObject({ tag: "column_set", columns: [{ elements: [{ text: { content: "允许访问" } }] }, { elements: [{ text: { content: "拒绝" } }] }] });
+  const value = actions.columns[0].elements[0].behaviors[0].value;
+  expect(value).toEqual({ action: "access", requestId: request.id, decision: "approved", duration: "7d" });
+  expect(await fx.platform.click(card.messageId, "ou_attacker", "oc_admin", value)).toMatchObject({ toast: { type: "error" } });
+  expect(access.list().requests[0]?.state).toBe("pending");
+  expect(await fx.platform.click(card.messageId, "ou_admin", "oc_admin", value)).toMatchObject({ toast: { type: "info" } });
+  expect(await fx.platform.click(card.messageId, "ou_admin", "oc_admin", value)).toMatchObject({ toast: { type: "error" } });
+  expect(fx.service.status().configuration?.allowedUsers).toEqual(["ou_applicant"]);
+  expect(fx.service.access(record.id)).toBe(access);
+  await expect.poll(() => fx.platform.accessMessages.some(message => message.userId === "ou_applicant" && message.type === "text" && message.content.includes("已开通")), { timeout: 15_000 }).toBe(true);
+  await expect.poll(() => JSON.stringify(fx.platform.cards.get(card.messageId)?.content).includes("允许访问"), { timeout: 15_000 }).toBe(false);
+  await fx.platform.emit(raw("om_access_granted"));
+  await expect.poll(() => fx.platform.replies.some(reply => reply.messageId === "om_access_granted" && reply.text === "Feishu fixture answer"), { timeout: 20_000 }).toBe(true);
+  access.remark("ou_applicant", "Test colleague");
+  const input = fx.service.status().configuration!;
+  expect((await call("PUT", input)).status).toBe(200);
+  expect(fx.service.access(record.id).list()).toMatchObject({ requests: [{ state: "approved" }], people: expect.arrayContaining([expect.objectContaining({ remark: "Test colleague" })]) });
+  const restored = fx.service.access(record.id);
+  expect(restored.list().requests[0]?.expiresAt).toBe(access.list().requests[0]!.decidedAt! + 7 * 86400_000);
+  const changeTerm = (duration: number | string, admin = true) => fetch(base + "/connections/" + record.id + "/grant", {
+    method: "POST", headers: { "content-type": "application/json", "x-test-admin": String(admin) },
+    body: JSON.stringify({ id: "ou_applicant", duration }),
+  });
+  expect((await changeTerm("permanent", false)).status).toBe(403);
+  expect((await changeTerm(Date.now() - 100)).status).toBe(400);
+  expect((await changeTerm("forever")).status).toBe(400);
+  expect((await changeTerm(Date.now() + 1200)).status).toBe(200);
+  await expect.poll(() => restored.list().requests.at(-1)?.state, { timeout: 6000 }).toBe("lapsed");
+  expect(fx.service.status().configuration?.allowedUsers).toEqual([]);
+  expect((await changeTerm("1h")).status).toBe(200);
+  expect(fx.service.status().configuration?.allowedUsers).toEqual(["ou_applicant"]);
+  restored.revoke("ou_applicant");
+  await expect(fx.platform.emit(raw("om_access_revoked"))).resolves.toBeUndefined();
+  expect(restored.list().requests.map(r => r.state)).toEqual(["renewed", "lapsed", "revoked"]);
+  expect(fx.platform.replies.some(reply => reply.messageId === "om_access_revoked")).toBe(false);
+  await fx.platform.emit(raw("om_access_retry", "ou_retry"));
+  const retry = restored.list().requests.find(item => item.userId === "ou_retry")!;
+  await expect.poll(() => fx.platform.accessMessages.some(item => item.userId === "ou_retry" && item.type === "interactive"), { timeout: 15000 }).toBe(true);
+  const original = fx.platform.accessMessages.find(item => item.userId === "ou_retry" && item.type === "interactive")!;
+  restored.decide(retry.id, "rejected", "workspace-admin");
+  const retryCard = () => fx.platform.cards.get(original.messageId)?.content;
+  await expect.poll(() => JSON.stringify(retryCard()).includes("重新申请"), { timeout: 15000 }).toBe(true);
+  const action = JSON.parse(JSON.stringify(retryCard())).body.elements.at(-1).behaviors[0].value;
+  expect(action).toEqual({ action: "access", requestId: retry.id, decision: "reapply" });
+  expect(await fx.platform.click(original.messageId, "ou_retry", "oc_applicant", action)).toMatchObject({ toast: { content: expect.stringContaining("秒后重新申请") } });
+  expect(restored.list().requests.filter(item => item.userId === "ou_retry")).toHaveLength(1);
+  await call("DELETE");
 }, 55_000);

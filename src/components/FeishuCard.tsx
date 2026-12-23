@@ -5,6 +5,7 @@ import { cn } from "@/lib/cn";
 import { api, useStore } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { feishuGroupAccess, type FeishuConnection, type FeishuConnectionInput, type FeishuConnectionList } from "../../shared/feishu";
+import { FeishuPeopleEditor } from "./FeishuPeopleEditor";
 import { BotAvatar } from "./Avatar";
 import { Select } from "./Select";
 import { Segmented, StatusDot } from "./SettingsPrimitives";
@@ -49,8 +50,8 @@ export function FeishuCard({ refreshKey = 0, onConnection }: { refreshKey?: numb
   const nextChats = collectFeishuIds(draft.allowedChats, chats, "chat");
   const secretKept = Boolean(current && current.configuration.appId === draft.appId && current.configuration.domain === draft.domain);
   const hasCredentials = Boolean(draft.appId.trim() && (draft.appSecret?.trim() || secretKept));
-  const hasAccess = nextUsers.ids.length > 0 || nextChats.ids.some(id => feishuGroupAccess(draft, id) === "everyone");
-  const canSave = hasCredentials && draft.botId && !nextUsers.error && !nextChats.error && hasAccess;
+  const hasAccess = editing === "new" || Boolean(draft.administrators?.length) || nextUsers.ids.length > 0 || nextChats.ids.some(id => feishuGroupAccess(draft, id) === "everyone");
+  const canSave = (draft.accessPolicy !== "approval" || Boolean(draft.administrators?.length)) && hasCredentials && draft.botId && !nextUsers.error && !nextChats.error && hasAccess;
 
   const load = useCallback(async () => {
     if (saving.current) return;
@@ -243,13 +244,18 @@ export function FeishuCard({ refreshKey = 0, onConnection }: { refreshKey?: numb
       </section>
       <section className="flex min-w-0 flex-col gap-2">
         <h4 className={heading}><ShieldCheck size={16} aria-hidden="true" />{t("feishu.access")}</h4>
-        <div className={row}>
-          <FeishuAccessEditor kind="user" label={label("users")} value={draft.allowedUsers} entry={users} disabled={busy} fieldClassName={field}
+        {current ? <FeishuPeopleEditor key={current.id} connectionId={current.id} savedUsers={current.configuration.allowedUsers} config={draft} onChange={setDraft} /> : <p className="text-[12px] text-ink-secondary">{t("feishu.initializePeople")}</p>}
+        <div className={current ? "flex min-w-0 flex-col divide-y divide-hairline" : row}>
+          <AccessSection folded={Boolean(current)} label={t("feishu.manualUser")}>
+            <FeishuAccessEditor kind="user" entryOnly={Boolean(current)} label={label("users")} value={draft.allowedUsers} entry={users} disabled={busy} fieldClassName={field}
             onEntryChange={setUsers} onChange={allowedUsers => setDraft(current => ({ ...current, allowedUsers }))} />
-          <FeishuAccessEditor kind="chat" label={label("chats")} value={draft.allowedChats} entry={chats} disabled={busy} fieldClassName={field} modes={draft}
+          </AccessSection>
+          <AccessSection folded={Boolean(current)} label={t("feishu.groups", { count: String(draft.allowedChats.length) })}>
+            <FeishuAccessEditor kind="chat" label={label("chats")} value={draft.allowedChats} entry={chats} disabled={busy} fieldClassName={field} modes={draft}
             onEntryChange={setChats} onChange={allowedChats => setDraft(current => ({ ...current, allowedChats,
               groupAccessByChat: Object.fromEntries(allowedChats.map(id => [id, feishuGroupAccess(current, id)])),
             }))} onAccessChange={(id, mode) => setDraft(current => ({ ...current, groupAccessByChat: { ...current.groupAccessByChat, [id]: mode } }))} />
+          </AccessSection>
         </div>
         <p className="text-[12px] leading-4 text-ink-secondary">{t("feishu.accountHint")}</p>
       </section>
@@ -262,4 +268,12 @@ export function FeishuCard({ refreshKey = 0, onConnection }: { refreshKey?: numb
     </form>}
     {!editing && error && <p role="alert" className="mt-2 text-[12px] leading-5 text-danger">{error}</p>}
   </div>;
+}
+
+function AccessSection({ folded, label, children }: { folded: boolean; label: string; children: React.ReactNode }) {
+  if (!folded) return children;
+  return <details className="min-w-0 py-2 text-[13px]">
+    <summary className="cursor-pointer font-medium">{label}</summary>
+    <div className="pt-2">{children}</div>
+  </details>;
 }

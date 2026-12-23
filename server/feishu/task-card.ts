@@ -62,6 +62,8 @@ export function feishuTaskCard(view: ChatTaskView) {
       { tag: "markdown", text_size: "notation", content: `已用时 ${Math.floor(view.elapsedSeconds / 60)} 分 ${view.elapsedSeconds % 60} 秒` },
     ],
   }] }];
+  if (view.replacedConversation) elements.unshift({ tag: "div", text: plain("原会话已不可用，已开启新会话。") });
+  if (view.sessionTitle) elements.unshift({ tag: "div", text: plain(`会话 · ${view.sessionTitle}`) });
   if (view.download) {
     const file = view.download;
     elements.push({ tag: "markdown", content: `${escaped(file.name)} · 附件 ${file.index}/${file.count}\n${megabytes(file.received)}${file.total === undefined ? " · 总大小未知" : ` / ${megabytes(file.total)}`}\n当前速率 ${speed(file.bytesPerSecond)}${file.etaSeconds === undefined ? "" : ` · 预计${file.overall ? "整体" : ""}剩余 ${remainingTime(file.etaSeconds)}`}` });

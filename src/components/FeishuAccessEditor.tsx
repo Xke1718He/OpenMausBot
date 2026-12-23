@@ -23,7 +23,7 @@ type Props = {
   fieldClassName: string;
   onEntryChange(value: string): void;
   onChange(value: string[]): void;
-} & ({ kind: "user" } | {
+} & ({ kind: "user"; entryOnly?: boolean } | {
   kind: "chat";
   modes: Pick<FeishuConnectionInput, "groupAccess" | "groupAccessByChat">;
   onAccessChange(id: string, mode: FeishuGroupAccess): void;
@@ -54,7 +54,7 @@ export function FeishuAccessEditor(props: Props) {
     </div>
     <p id={`${id}-hint`} className="text-[12px] leading-4 text-ink-secondary">{t(props.kind === "user" ? "feishu.userTagsHint" : "feishu.chatTagsHint")}</p>
     {attempted && result.error && <p id={`${id}-error`} role="alert" className="text-[12px] leading-4 text-danger">{t(result.error === "limit" ? "feishu.idLimit" : props.kind === "user" ? "feishu.invalidUser" : "feishu.invalidChat")}</p>}
-    {props.value.length > 0 && <ul aria-label={props.label} className={props.kind === "user" ? "flex min-w-0 flex-wrap gap-2" : "flex min-w-0 flex-col divide-y divide-hairline"}>
+    {!(props.kind === "user" && props.entryOnly) && props.value.length > 0 && <ul aria-label={props.label} className={props.kind === "user" ? "flex min-w-0 flex-wrap gap-2" : "flex min-w-0 flex-col divide-y divide-hairline"}>
       {props.value.map(value => <li key={value} data-feishu-id={value} className={props.kind === "user" ? "ui-chip min-w-0 max-w-full gap-1 bg-control" : "flex min-w-0 flex-col gap-1 py-2 first:pt-0 last:pb-0"}>
         <div className="flex min-w-0 items-center gap-1">
           <span dir="ltr" title={value} className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink">{value}</span>

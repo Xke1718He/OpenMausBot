@@ -70,6 +70,125 @@ change, retaining the old session and routing state. The older `/api/feishu`
 endpoint reads the first connection and rejects unscoped writes with HTTP 409
 when multiple connections exist.
 
+## Access applications and administrators
+
+On a saved managed connection, choose **Edit → Access → People → Add from directory**.
+Expand departments or search by name or department. Add users and save the
+connection to grant ordinary access. To grant approval rights separately,
+return to People, expand a member and select **Set as administrator**, then
+save the connection. This is an
+explicit workspace owner/admin operation. Administrators can use the connection
+and approve applications. No pairing code or first-message administrator rule
+is used. Existing connections default to allowlist-only behavior.
+
+Select **Administrator approval** to create an application from a new private
+sender. The message event must be delivered before this can work. Applicants
+receive a status card and the configured administrators receive approval cards.
+Until approval, no AI task or attachment download starts. Repeated messages
+share one pending application. Approval adds the user to this connection's
+allowlist immediately, including its configured allowlist-mode groups. The
+applicant must resend their task after approval.
+
+Each connection defaults to seven days for new approvals. The administrator
+can choose one hour, one day, seven days, thirty days or permanent access
+before approving. Existing grants without a deadline and administrator roles
+remain permanent. A fixed deadline in the people editor replaces the previous
+deadline. A renewal adds time to the remaining term. Rejecting a renewal
+leaves the current grant intact.
+
+Grants longer than a day receive one reminder in the final 24 hours.
+An applicant can request renewal on the grant card or apply again on expiry.
+The connector checks the deadline before accepting messages and callbacks,
+even during notification retries. Expiry removes the user from the allowlist
+without deleting conversations. Groups explicitly open to everyone retain
+their existing group policy.
+
+Only current administrators may approve using their own original notification
+card. Applicants may cancel using their original card. The first decision
+consumes the application, and all cards are updated asynchronously. A separate
+message announces terminal results. Unsuccessful notifications retry after
+15 seconds, using stable message IDs for delivery deduplication. Notification
+state survives reconnects in the existing encrypted connection store. Pending
+applications expire after 24 hours. Rejected, cancelled or expired applicants
+can apply again after a one-minute cooldown. After manual rejection the
+applicant can use the latest rejection card or send another private message.
+Early attempts show the remaining seconds. A new request retires the old
+button. Pending administrator cards show the number of previous manual
+rejections for that applicant on this connection and up to three recent
+decisions. Automatic denial has no retry button. Terminal history is retained for
+30 days when new applications arrive. Administrators can also review pending
+applications in the workspace UI. Revocation takes effect without restarting
+the listener, records the prior application's revoked state and notifies its
+applicant.
+
+Profile names, avatars and department names depend on the application's
+contacts permissions, field permissions and visibility. A missing profile
+never grants access or blocks an application. IDs remain available for manual
+identification, and administrators can save local notes and refresh profiles.
+The directory browser retrieves department and user pages through the selected
+application's credentials. A single search automatically checks unopened departments
+and subsequent pages, up to three departments at a time. Changing the query
+filters the accumulated results without restarting the scan. Clearing the
+query or closing the directory stops the scan. Failed pages can be retried.
+The browser holds the directory pages only while the picker is open. Browsing
+does not persist the directory or grant access. Results are limited to contacts
+visible to the application.
+
+The isolated settings fixture verifies profile selection, private applications,
+forged and replayed callbacks, grant persistence, revocation and a real
+fake-engine reply after approval. Access-manager tests cover missing contacts
+scope, cancellation, expiry, notification failure, removed administrators and
+connection isolation. The browser fixture chooses an administrator, enables
+approval, submits a synthetic application, approves it from the UI and saves a
+local note in light, dark and narrow layouts. No live Feishu approval or client
+card rendering is verified.
+
+## Manage private conversations
+
+In a private chat with an authorized Feishu application, send a command as
+a text message without attachments.
+
+| Command | Result |
+| --- | --- |
+| `/new` | Select an empty conversation. Its desktop task appears with the first task message. |
+| `/new Analyze this log` | Open a conversation and submit “Analyze this log” as its first task. |
+| `/session` | Show this sender’s conversations on the selected bot, five per page, most recently used first. Switch or create a conversation from the card. |
+| `/history` | Read the last three turns of the current private session. Use 查看历史 on a session card to browse another session without switching. |
+| `/history 10` | Read the latest 10 messages. Choose 1–10 per page. Use 展开全文 for long messages and 继续此会话 to switch. |
+| `/rename Release checks` | Name the current conversation. The name can contain up to 80 characters. Existing desktop tasks are renamed too. |
+| `/help` | List private chat commands. |
+| `/stop` | Stop a task in the current conversation. Use an earlier task card to control work in a different conversation. |
+
+History opens on page 1 and runs from newest to oldest within and across
+pages. Replies appear above their questions. 下一页 shows earlier messages
+and 上一页 shows newer messages. The card keeps its original end point while
+paging. Send `/history` again to include new messages.
+
+The connector handles management commands locally. Only the task text after
+`/new` goes to the model. Group chats keep the existing topic routing.
+Private session turns skip automatic retrieval of passages from other chats.
+The bot's configured long-term notes, tools and workspace remain available.
+Changing conversations leaves queued tasks, running tasks and pending
+attachment descriptions on their original routes. Switch back before sending
+a description for an earlier attachment.
+
+Session names, last activity and thread mappings persist in the local messaging
+state beyond the normal seven-day delivery receipt window. New private threads
+use the desktop's automatic naming unless explicitly renamed. The first 40
+characters of the message or the attachment name serve as a temporary label.
+Opening the session list, paging or switching reads the selected bot's latest
+titles by thread ID, including desktop edits to older conversations. Existing
+private routes are retained when a user opens the session list or starts a new
+conversation. Only conversations created through that sender's private chat
+with the selected bot are listed. The connector does not import desktop history.
+Cards expire after 24 hours. Switching or creating consumes the card. Actions
+require the original sender, chat, card, current bot and current access.
+
+Run `pnpm exec vitest run server/feishu/bot-router.e2e.test.ts` with the
+isolated fixture. Check the recorded thread IDs for new and resumed tasks,
+the desktop title update, rejected cross-user callbacks and the stop target
+after a session change.
+
 ## Choose a bot with /bot
 
 Send `/bot` in a private chat, or mention the application bot with `/bot` in a
@@ -307,10 +426,10 @@ CLI staging temporarily needs extra
 disk space and is removed after import.
 
 Files can exceed 100 MiB. With default storage, the file ceiling is the existing workspace attachment
-quota, 512 MiB by default; a new file must also fit the remaining space. Set
-the existing `OMB_ATTACHMENTS_MAX_BYTES` environment variable before starting
-the server to raise that quota, for example `2147483648` for 2 GiB. This is a
-total store limit, not space reserved for each download. No old attachment is
+quota, 4 GiB by default on a local server. Each new file must also fit the
+remaining space. Changes in Settings → Data → Storage apply to subsequent
+downloads. Setting `OMB_ATTACHMENTS_MAX_BYTES` before starting the server
+overrides this setting. The quota covers the entire store. No old attachment is
 automatically deleted. Image messages retain the 10 MiB limit and are not
 range-downloaded. Each message can contain four top-level attachments; folders
 expand within the separate limits above. Audio/video message types, resources inside forwarded bundles and

@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { ChatBridge, replyParts } from "./bridge.ts";
-import { ChatState, delivered } from "./state.ts";
-import { ChatRuntimeError, type ChatMessage, type ChatRuntime, type ChatTaskView, type ChatDelivery } from "./contracts.ts";
+import { chatRoute, ChatState, delivered } from "./state.ts";
+import { ChatRuntimeError, MissingConversationError, type ChatMessage, type ChatRuntime, type ChatTaskView, type ChatDelivery } from "./contracts.ts";
 import { Readable } from "node:stream";
 
 const dirs: string[] = [];
@@ -35,6 +35,34 @@ function cardFixture() {
   const input = (action: "pause" | "resume" | "stop", revision = 0) => ({ jobId: fx.state.jobs[0]!.id, action, revision, senderId: message.senderId, chatId: message.chatId, messageId: "om_card" });
   return { ...fx, bridge, delivery, views, input };
 }
+
+it.each([403, 404])("keeps the private thread when preparation fails with generic HTTP %s", async status => {
+  const { bridge, state, runtime } = fixture();
+  const route = chatRoute(message);
+  state.sessions[route] = [{ route, title: "Original", updatedAt: 1 }];
+  state.routes[route] = "original";
+  runtime.prepare.mockRejectedValueOnce(new ChatRuntimeError("Unavailable", false, undefined, status));
+  bridge.accept(message);
+  await bridge.tick();
+  await bridge.tick();
+  expect(state.routes[route]).toBe("original");
+  expect(runtime.createConversation).not.toHaveBeenCalled();
+  expect(runtime.send).not.toHaveBeenCalled();
+});
+
+it("does not replay a submitted request in another conversation", async () => {
+  const { bridge, state, runtime } = fixture();
+  const route = chatRoute(message);
+  state.sessions[route] = [{ route, title: "Original", updatedAt: 1 }];
+  state.routes[route] = "original";
+  runtime.send.mockRejectedValueOnce(new MissingConversationError());
+  bridge.accept(message);
+  await bridge.tick();
+  await bridge.tick();
+  expect(state.routes[route]).toBe("original");
+  expect(runtime.createConversation).not.toHaveBeenCalled();
+  expect(runtime.send).toHaveBeenCalledTimes(1);
+});
 
 describe("task cards and controls", () => {
   it("replaces snapshots in place, keeps interrupted steps across restart, and clears delivered history", async () => {
@@ -503,6 +531,32 @@ describe("durable messaging bridge", () => {
     expect(restarted.hasRoute({ ...followup, threadId: "om_unrelated" })).toBe(false);
     expect(restarted.hasRoute({ ...followup, chatId: "oc_other" })).toBe(false);
     expect(restarted.hasRoute({ ...followup, account: "another-app" })).toBe(false);
+  });
+  it("keeps separate private routes after receipt expiry and resumes the selected thread", async () => {
+    const fx = fixture();
+    const base = chatRoute(message);
+    const original = { route: base, title: "Original", updatedAt: Date.now() };
+    const other = { route: "second", title: "Second", updatedAt: Date.now(), renamed: true };
+    fx.state.sessions[base] = [original];
+    fx.bridge.accept(message);
+    fx.state.sessions[base] = [other, original];
+    fx.bridge.accept({ ...message, id: "om_second", text: "different topic" });
+    fx.runtime.createConversation.mockResolvedValueOnce("old-thread").mockResolvedValueOnce("new-thread");
+    await fx.bridge.tick();
+    expect(fx.runtime.createConversation).toHaveBeenCalledWith("Second");
+    expect(fx.state.jobs.map(job => job.threadId)).toEqual(["old-thread", "new-thread"]);
+    fx.runtime.status.mockResolvedValue({ phase: "completed", text: "done" });
+    await fx.bridge.tick();
+    const aged = new ChatState(fx.path, "fixture", () => Date.now() + 8 * 86400000);
+    aged.save();
+    const restored = new ChatState(fx.path, "fixture");
+    expect(restored.jobs).toHaveLength(0);
+    expect(restored.routes).toEqual({ [base]: "old-thread", second: "new-thread" });
+    const bridge = new ChatBridge({ ...fx, state: restored });
+    bridge.accept({ ...message, id: "om_resume" });
+    await bridge.tick();
+    expect(restored.jobs[0]?.threadId).toBe("new-thread");
+    expect(fx.runtime.createConversation).toHaveBeenCalledTimes(2);
   });
   it("deduplicates delivery across restart and reuses a DM conversation", async () => {
     const fx = fixture();

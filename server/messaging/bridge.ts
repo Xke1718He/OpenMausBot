@@ -1,7 +1,8 @@
-import { attachmentFailureText, ChatRuntimeError, type ChatAttachment, type ChatDelivery, type ChatMessage, type ChatRuntime, type ChatTaskControl, type ChatTaskView } from "./contracts.ts";
+import { resumePrompt } from "./history.ts";
+import { attachmentFailureText, ChatRuntimeError, MissingConversationError, type ChatAttachment, type ChatDelivery, type ChatMessage, type ChatRuntime, type ChatTaskControl, type ChatTaskView } from "./contracts.ts";
 import { Readable } from "node:stream";
-import { ChatState, chatHash, chatUploadId, delivered, finished, type ChatJob } from "./state.ts";
-import { escapeAttribute } from "../../src/lib/composer-attachments.ts";
+import { ChatState, initialTitle, chatHash, chatUploadId, delivered, finished, type ChatJob } from "./state.ts";
+import { escapeAttribute } from "../../shared/attachment-attribute.ts";
 import { DownloadRate } from "./download-rate.ts";
 import { closeProgress, continuedProgress } from "./task-progress.ts";
 
@@ -123,12 +124,29 @@ export class ChatBridge {
           if (!await this.present(job) && job.noticed !== job.phase) await this.delivery.reply(job.message, "附件已保存，请发送处理要求。", `${job.id}:awaiting-description`);
           job.noticed = job.phase; this.state.save(); return;
         }
-        const threadId = job.threadId ?? this.state.routes[job.route] ?? await this.runtime.createConversation(`${job.message.platform} ${job.message.kind === "group" ? "group" : "DM"}: ${job.message.text.slice(0, 40)}`);
+        const session = this.state.session(job);
+        const title = session ? (session.renamed ? session.title : undefined)
+          : `${job.message.platform} ${job.message.kind === "group" ? "group" : "DM"}: ${job.message.text.slice(0, 40)}`;
+        const existing = job.threadId ?? this.state.routes[job.route];
+        const threadId = existing ?? await this.runtime.createConversation(title);
         job.threadId = threadId;
         this.state.routes[job.route] = threadId;
         this.state.save();
-        const prepared = job.resume && job.pausedSendId && this.runtime.checkpoint
-          ? await this.runtime.checkpoint(threadId, job.pausedSendId) : await this.runtime.prepare(threadId);
+        let prepared;
+        try {
+          prepared = job.resume && job.pausedSendId && this.runtime.checkpoint
+            ? await this.runtime.checkpoint(threadId, job.pausedSendId) : await this.runtime.prepare(threadId);
+        } catch (error) {
+          if (!(error instanceof MissingConversationError) || !existing || !session || job.message.kind !== "direct" ||
+            job.resume || job.replacedConversation || job.control || this.closed || !this.allowed(job.message)) throw error;
+          delete this.state.routes[job.route];
+          job.threadId = undefined;
+          job.replacedConversation = true;
+          session.title = initialTitle(job.message);
+          session.renamed = false;
+          this.state.save();
+          return;
+        }
         if (job.resume && !this.runtime.checkpoint && job.pausedLeaf !== undefined && job.pausedLeaf !== prepared.activeLeafId) throw new ChatRuntimeError("The paused conversation changed");
         job.leaf = prepared.activeLeafId;
         job.approvalMode = prepared.approvalMode;
@@ -204,7 +222,7 @@ export class ChatBridge {
 
   private requestText(job: ChatJob): string {
     const attachments = job.preparedAttachments ?? [];
-    const text = job.resume ? "继续完成此前暂停的请求。先检查已经完成的步骤和现有结果，避免重复执行；尚需审批的操作仍须审批。" : job.message.text;
+    const text = job.resume ? resumePrompt : job.message.text;
     return [text, ...(job.resume ? [] : attachments).flatMap(attachment => [
       ...(attachment.nativePath ? [`<attached-image path="${escapeAttribute(attachment.nativePath)}" name="${escapeAttribute(attachment.name)}" />`] : []),
       `<attached-${attachment.nativePath ? "file" : attachment.kind} path="${escapeAttribute(attachment.path)}" name="${escapeAttribute(attachment.sourcePath ?? attachment.name)}" />`,
@@ -213,6 +231,7 @@ export class ChatBridge {
 
   private send(job: ChatJob): Promise<void> {
     const context = job.preparedAttachments?.length || job.attachmentRoot ? job.attachmentRoot ? { directory: job.attachmentRoot } : {} : undefined;
+    if (this.state.session(job)) return this.runtime.send(job.threadId!, this.requestId(job), this.requestText(job), job.leaf ?? null, job.approvalMode, context, true);
     if (context) return this.runtime.send(job.threadId!, this.requestId(job), this.requestText(job), job.leaf ?? null, job.approvalMode, context);
     return this.runtime.send(job.threadId!, this.requestId(job), this.requestText(job), job.leaf ?? null, job.approvalMode);
   }
@@ -262,6 +281,8 @@ export class ChatBridge {
       ? closeProgress(job.progress, interrupted ? "interrupted" : "unknown") : job.progress;
     const view: ChatTaskView = { id: job.id, revision: job.cardRevision ?? 0, phase: download ? "downloading" : job.phase,
       title: job.message.text || (job.message.attachments ?? []).map(attachment => attachment.name).join("、"),
+      sessionTitle: this.state.session(job)?.title || undefined,
+      replacedConversation: job.replacedConversation && !!job.threadId,
       elapsedSeconds: elapsed,
       ...(progress ? { progress } : {}),
       detail: job.phase === "waiting" ? job.activity ?? "需要在 OpenMausBot 中处理审批或补充信息。" : job.phase === "completed" ? "完整结果见下方回复。"

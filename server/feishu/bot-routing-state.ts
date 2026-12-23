@@ -8,7 +8,13 @@ const menuSchema = z.object({
   messageId: z.string().optional(), expiresAt: z.number(), selected: z.boolean().default(false),
   bots: z.array(z.object({ id: z.string(), name: z.string(), title: z.string().optional(), description: z.string().optional() })),
 });
+const sessionMenuSchema = z.object({
+  id: z.string(), route: z.string(), owner: z.string(), botId: z.string(), senderId: z.string(), chatId: z.string(),
+  messageId: z.string().optional(), expiresAt: z.number(), selected: z.boolean().default(false),
+});
+export type FeishuSessionMenu = z.infer<typeof sessionMenuSchema>;
 const routingSchema = z.object({
+  sessionMenus: z.array(sessionMenuSchema).default([]),
   version: z.literal(1), scope: z.string(), botIds: z.array(z.string()),
   selections: z.record(z.string(), z.string()), menus: z.array(menuSchema),
 }).strict();

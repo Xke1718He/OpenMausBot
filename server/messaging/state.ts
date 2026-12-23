@@ -16,6 +16,7 @@ const messageSchema = z.object({
 const jobSchema = z.object({
   id: z.string(), route: z.string(), message: messageSchema, at: z.number(),
   phase: z.enum(["queued", "submitting", "working", "waiting", "paused", "awaiting_description", "completed", "failed", "stopped"]),
+  replacedConversation: z.boolean().optional(),
   awaitingDescription: z.boolean().optional(),
   descriptionWaitAt: z.number().optional(),
   relatedMessageIds: z.array(z.string()).max(64).optional(),
@@ -45,7 +46,9 @@ const jobSchema = z.object({
   progress: taskProgressSchema.optional(),
   priorProgress: taskProgressSchema.optional(),
 }).strict();
-const stateSchema = z.object({ version: z.literal(1), scope: z.string(), routes: z.record(z.string(), z.string()), jobs: z.array(jobSchema) }).strict();
+const sessionSchema = z.object({ route: z.string(), title: z.string(), updatedAt: z.number(), renamed: z.boolean().optional() });
+export type ChatSession = z.infer<typeof sessionSchema>;
+const stateSchema = z.object({ sessions: z.record(z.string(), z.array(sessionSchema)).optional(), version: z.literal(1), scope: z.string(), routes: z.record(z.string(), z.string()), jobs: z.array(jobSchema) }).strict();
 export type ChatJob = z.infer<typeof jobSchema>;
 export const finished = (job: ChatJob) => ["completed", "failed", "stopped"].includes(job.phase);
 export const delivered = (job: ChatJob) => finished(job) && job.noticed === job.phase;
@@ -54,6 +57,7 @@ export const chatUploadId = (parts: string[]) => {
   const digest = chatHash(parts);
   return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 };
+export const initialTitle = (message: ChatMessage) => Array.from((message.text || message.attachments?.[0]?.name || "新会话").replace(/\s+/g, " ").trim()).slice(0, 40).join("");
 export const chatRoute = (message: ChatMessage) => chatHash([message.platform, message.account, message.kind, message.chatId,
   message.kind === "direct" ? message.senderId : message.threadId ?? message.id]);
 
@@ -63,6 +67,7 @@ export class ChatState {
   private readonly now: () => number;
   readonly jobs: ChatJob[];
   readonly routes: Record<string, string>;
+  readonly sessions: Record<string, ChatSession[]>;
 
   constructor(path: string, scope: string, now: () => number = Date.now) {
     this.path = path;
@@ -77,6 +82,7 @@ export class ChatState {
     if (state.scope !== scope) throw new Error("Messaging state belongs to another connection; choose a separate state file");
     this.jobs = state.jobs;
     this.routes = state.routes;
+    this.sessions = state.sessions ?? {};
   }
 
   hasRoute(message: ChatMessage): boolean {
@@ -84,12 +90,18 @@ export class ChatState {
     return Object.hasOwn(this.routes, route) || this.jobs.some(job => job.route === route);
   }
 
+  session(job: ChatJob) {
+    return this.sessions[chatRoute(job.message)]?.find(session => session.route === job.route);
+  }
+
   enqueue(message: ChatMessage): "accepted" | "duplicate" | "full" {
+    const base = chatRoute(message);
+    const route = this.sessions[base]?.[0]?.route ?? base;
     const id = chatHash([this.scope, message.platform, message.account, message.id]);
     if (this.jobs.some(job => job.id === id || job.message.platform === message.platform && job.message.account === message.account && job.relatedMessageIds?.includes(message.id))) return "duplicate";
     if (!message.attachments?.length && message.text.trim() && message.text !== "/stop") {
       const candidates = this.jobs.filter(job => job.awaitingDescription && !finished(job) &&
-        !job.threadId && job.route === chatRoute(message) && job.message.senderId === message.senderId);
+        !job.threadId && job.route === route && job.message.senderId === message.senderId);
       const reply = message.replyToId && message.replyToId !== message.threadId;
       const target = message.replyToId && candidates.find(job => job.message.id === message.replyToId || job.cardMessageId === message.replyToId)
         || (!reply && candidates.length === 1 ? candidates[0] : undefined);
@@ -109,7 +121,7 @@ export class ChatState {
       }
     }
     if (this.jobs.filter(job => !delivered(job)).length >= 500) return "full";
-    const job: ChatJob = { id, route: chatRoute(message), message: { ...message }, at: this.now(), phase: "queued", deliveredParts: 0,
+    const job: ChatJob = { id, route, message: { ...message }, at: this.now(), phase: "queued", deliveredParts: 0,
       ...(message.attachments?.length && !message.text.trim() ? { awaitingDescription: true } : {}) };
     if (!message.attachments?.length && message.text !== "/stop" && (!message.replyToId || message.replyToId === message.threadId) && this.jobs.filter(item => item.awaitingDescription && !finished(item) && item.route === job.route && item.message.senderId === message.senderId).length > 1) {
       job.phase = "completed"; job.answer = "有多个待处理附件，请引用要处理的附件，再发送具体要求。";
@@ -136,8 +148,9 @@ export class ChatState {
       this.jobs.splice(index, 1);
     }
     const keep = new Set(this.jobs.map(job => job.route));
+    for (const list of Object.values(this.sessions)) for (const session of list) keep.add(session.route);
     for (const route of Object.keys(this.routes)) if (!keep.has(route)) delete this.routes[route];
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    writeFileAtomic(this.path, JSON.stringify({ version: 1, scope: this.scope, routes: this.routes, jobs: this.jobs }), { mode: 0o600 });
+    writeFileAtomic(this.path, JSON.stringify({ version: 1, scope: this.scope, routes: this.routes, jobs: this.jobs, ...(Object.keys(this.sessions).length ? { sessions: this.sessions } : {}) }), { mode: 0o600 });
   }
 }

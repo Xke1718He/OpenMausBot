@@ -1,3 +1,4 @@
+import { historyPosition } from "../messaging/history.ts";
 import { z } from "zod";
 
 export const BOT_PAGE_SIZE = 8;
@@ -8,7 +9,15 @@ const summary = (value: string | undefined, limit: number) => {
   return characters.length > limit ? `${characters.slice(0, limit - 1).join("")}…` : characters.join("");
 };
 const responsibilities = (bot: FeishuBotChoice) => [summary(bot.title, 120), summary(bot.description, 240)].filter(Boolean).join("\n") || "尚未填写职责介绍";
+const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const valueSchema = z.discriminatedUnion("action", [
+  historyPosition.extend({
+    action: z.literal("session_history"), menuId: hash, sessionId: hash,
+    index: z.number().int().min(0).max(9).optional(), part: z.number().int().nonnegative().optional(),
+  }).strict(),
+  z.object({ action: z.literal("new_session"), menuId: hash }).strict(),
+  z.object({ action: z.literal("session_page"), menuId: hash, page: z.number().int().nonnegative() }).strict(),
+  z.object({ action: z.literal("select_session"), menuId: hash, sessionId: hash }).strict(),
   z.object({ action: z.literal("select_bot"), menuId: z.string().regex(/^[a-f0-9]{64}$/), botId: z.string().regex(/^[\w-]+$/) }).strict(),
   z.object({ action: z.literal("bot_page"), menuId: z.string().regex(/^[a-f0-9]{64}$/), page: z.number().int().nonnegative() }).strict(),
 ]);

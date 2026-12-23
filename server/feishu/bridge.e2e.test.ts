@@ -430,14 +430,19 @@ writeFileSync(${JSON.stringify(receipt)}, JSON.stringify({ path, bytes: statSync
     expect(platform.downloads.filter(download => download.messageId === "om_big")).toHaveLength(count);
     evidence.push({ action: "large attachment read by engine", ...read, ranges: ranges.length });
   } finally { writeFileSync(join(root, "calls.json"), "[]"); }
-  for (const [id, size, failure] of [["quota", 128 * 1024 * 1024, "storage"], ["limit", 600 * 1024 * 1024, "size"]] as const) {
-    platform.resources.set(`om_${id}:file_${id}`, { bytes: Buffer.alloc(0), mime: "application/octet-stream", size });
-    const file = raw(`om_${id}`, "", true); file.message.message_type = "file";
-    file.message.content = JSON.stringify({ file_key: `file_${id}`, file_name: `${id}.mcap` });
-    await emitAttachmentRequest(file); await settle();
-    expect(state.jobs.at(-1)).toMatchObject({ phase: "failed", attachmentFailure: failure });
-    expect(state.jobs.at(-1)!.threadId).toBeUndefined();
-    expect(readdirSync(join(fixture.info.dataDir, "attachments")).some(name => name.endsWith(".partial"))).toBe(false);
+  expect((await request("PATCH", "/api/config", { attachmentsMaxBytes: 512 * 1024 * 1024 })).status).toBe(200);
+  try {
+    for (const [id, size, failure] of [["quota", 128 * 1024 * 1024, "storage"], ["limit", 600 * 1024 * 1024, "size"]] as const) {
+      platform.resources.set(`om_${id}:file_${id}`, { bytes: Buffer.alloc(0), mime: "application/octet-stream", size });
+      const file = raw(`om_${id}`, "", true); file.message.message_type = "file";
+      file.message.content = JSON.stringify({ file_key: `file_${id}`, file_name: `${id}.mcap` });
+      await emitAttachmentRequest(file); await settle();
+      expect(state.jobs.at(-1)).toMatchObject({ phase: "failed", attachmentFailure: failure });
+      expect(state.jobs.at(-1)!.threadId).toBeUndefined();
+      expect(readdirSync(join(fixture.info.dataDir, "attachments")).some(name => name.endsWith(".partial"))).toBe(false);
+    }
+  } finally {
+    expect((await request("PATCH", "/api/config", { attachmentsMaxBytes: null })).status).toBe(200);
   }
 }, 60_000);
 

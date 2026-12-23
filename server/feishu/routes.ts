@@ -1,7 +1,9 @@
+import { feishuDurations } from "../../shared/feishu.ts";
+import { FeishuContactPermissionError } from "./transport.ts";
 import { PASS, type RouteHandler } from "../routes/table.ts";
 import { connectionInputSchema } from "./connection-store.ts";
 import { FeishuServiceError, type FeishuService } from "./service.ts";
-import { attachmentStorageUsage, ATTACHMENTS_DIR, ATTACHMENTS_MAX_BYTES, IMAGE_MAX_BYTES, saveFile, saveImageUpload, validateAttachmentUploadId } from "../attachments.ts";
+import { attachmentStorageUsage, ATTACHMENTS_DIR, attachmentsLimit, IMAGE_MAX_BYTES, saveFile, saveImageUpload, validateAttachmentUploadId } from "../attachments.ts";
 import { createReadStream } from "node:fs";
 import { z } from "zod";
 import { attachmentBatchDirectory, attachmentBatchId, attachmentRelativePath } from "../attachment-layout.ts";
@@ -24,7 +26,11 @@ export function createFeishuRoutes(service: FeishuService): RouteHandler {
           const input = z.object({ batchId: attachmentBatchId, directories: z.array(attachmentRelativePath).max(1024) }).strict().parse(await readBody(req, 256 * 1024));
           return json(res, 201, { path: await attachmentBatchDirectory(directory ? resolveDownloadDirectory(directory) : ATTACHMENTS_DIR, input.batchId, input.directories) });
         }
-        if (method === "GET") return json(res, 200, directory ? { maxFileBytes: Number.MAX_SAFE_INTEGER } : { maxFileBytes: ATTACHMENTS_MAX_BYTES, ...attachmentStorageUsage() });
+        if (method === "GET") {
+          if (directory) return json(res, 200, { maxFileBytes: Number.MAX_SAFE_INTEGER });
+          const usage = attachmentStorageUsage();
+          return json(res, 200, { maxFileBytes: usage.maxBytes, ...usage });
+        }
         if (method !== "POST") return json(res, 405, { error: "method not allowed" });
         const uploadId = validateAttachmentUploadId(url.searchParams.get("uploadId") ?? undefined);
         const name = url.searchParams.get("name");
@@ -35,7 +41,7 @@ export function createFeishuRoutes(service: FeishuService): RouteHandler {
         const batch = url.searchParams.get("batchId"), relative = url.searchParams.get("relativePath");
         const layout = batch !== null || relative !== null ? { batchId: attachmentBatchId.parse(batch), relativePath: attachmentRelativePath.parse(relative) } : undefined;
         if (layout && layout.relativePath.split("/").at(-1) !== name) { req.resume(); return json(res, 400, { error: "name must match the original filename" }); }
-        const options = { uploadId, expectedBytes: length === undefined ? undefined : Number(length), maxBytes: ATTACHMENTS_MAX_BYTES, allowEmpty: length === "0", layout };
+        const options = { uploadId, expectedBytes: length === undefined ? undefined : Number(length), maxBytes: directory ? Number.MAX_SAFE_INTEGER : attachmentsLimit(), allowEmpty: length === "0", layout };
         let nativePath: string | undefined;
         let content: AsyncIterable<Uint8Array> = chunks;
         if (url.searchParams.get("image") === "1") {
@@ -56,6 +62,39 @@ export function createFeishuRoutes(service: FeishuService): RouteHandler {
         const problem = error as { status?: number; code?: string };
         const status = error instanceof z.ZodError ? 400 : problem.code === "ENOSPC" || problem.code === "EDQUOT" ? 507 : problem.status;
         return json(res, status === 400 || status === 409 || status === 413 || status === 507 ? status : 500, { error: "Could not save the connector attachment" });
+      }
+    }
+    const accessPath = /^\/api\/feishu\/connections\/([a-z0-9-]+)\/(people|directory|departments|decision|grant|revoke|remark|profile)$/.exec(path);
+    if (accessPath) {
+      res.setHeader("cache-control", "no-store");
+      if (!auth.scopes.includes("admin")) return json(res, 403, { error: "Admin required" });
+      try {
+        const manager = service.access(accessPath[1]!);
+        const action = accessPath[2];
+        if (method === "GET") {
+          if (action === "people") return json(res, 200, manager.list());
+          if (action === "directory") return json(res, 200, await manager.directory(url.searchParams.get("department") ?? "0", url.searchParams.get("pageToken") ?? ""));
+          if (action === "departments") return json(res, 200, await manager.departments(url.searchParams.get("department") ?? "0", url.searchParams.get("pageToken") ?? ""));
+          if (action === "profile") return json(res, 200, await manager.person(z.string().regex(/^ou_[\w-]+$/).parse(url.searchParams.get("id"))));
+        }
+        if (method !== "POST") return json(res, 405, { error: "method not allowed" });
+        if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "JSON required" });
+        const body = await readBody(req, 4096);
+        if (action === "decision") {
+          const input = z.object({ id: z.uuid(), decision: z.enum(["approved", "rejected"]), duration: z.enum(feishuDurations).optional() }).strict().parse(body);
+          manager.decide(input.id, input.decision, auth.kind === "session" ? auth.session.id : "workspace-admin", input.duration);
+        } else if (action === "grant") {
+          const input = z.object({ id: z.string().regex(/^ou_[\w-]+$/), duration: z.union([z.enum(feishuDurations), z.number().int().positive().max(8640000000000000)]) }).strict().parse(body);
+          manager.grant(input.id, input.duration, auth.kind === "session" ? auth.session.id : "workspace-admin");
+        } else if (action === "remark") {
+          const input = z.object({ id: z.string().regex(/^ou_[\w-]+$/), remark: z.string().trim().max(100) }).strict().parse(body);
+          manager.remark(input.id, input.remark);
+        } else if (action === "revoke") manager.revoke(z.object({ id: z.string().regex(/^ou_[\w-]+$/) }).strict().parse(body).id, auth.kind === "session" ? auth.session.id : "workspace-admin");
+        else return json(res, 405, { error: "method not allowed" });
+        return json(res, 200, manager.list());
+      } catch (error) {
+        if (error instanceof FeishuContactPermissionError) return json(res, 403, { code: "contact_permission", error: "Feishu application contact permission required" });
+        return json(res, 400, { error: "Could not manage Feishu access. Check connection, contacts permissions and application status." });
       }
     }
     const legacy = path === "/api/feishu";

@@ -9,6 +9,7 @@ export const ownedSendSchema = z.object({
   threadId: id, sendId: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/), text: z.string().min(1).max(12_000),
   expectedActiveLeafId: id.nullable(), expectedApprovalMode: z.enum(APPROVAL_MODES),
   attachmentContext: attachmentContextSchema.optional(),
+  skipConversationRecall: z.literal(true).optional(),
 }).strict();
 
 // A bot's shell, a script token or an unpaired relay cannot assert a person's request.

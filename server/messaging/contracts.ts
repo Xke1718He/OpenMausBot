@@ -63,6 +63,8 @@ export interface ChatTaskView {
   revision: number;
   phase: RunPhase | "queued" | "downloading" | "submitting" | "paused" | "awaiting_description";
   title: string;
+  sessionTitle?: string;
+  replacedConversation?: boolean;
   detail?: string;
   progress?: TaskProgress;
   elapsedSeconds: number;
@@ -73,10 +75,10 @@ export interface ChatTaskView {
 export interface ChatRuntime {
   createAttachmentDirectory?(batchId: string, directories: string[]): Promise<string>;
   upload?(attachment: ChatAttachment, download: ChatDownloadedAttachment, uploadId: string): Promise<ChatStoredAttachment>;
-  createConversation(title: string): Promise<string>;
+  createConversation(title?: string): Promise<string>;
   prepare(threadId: string): Promise<{ activeLeafId: string | null; approvalMode: ApprovalMode }>;
   checkpoint?(threadId: string, sendId: string): Promise<{ activeLeafId: string | null; approvalMode: ApprovalMode }>;
-  send(threadId: string, sendId: string, text: string, leaf: string | null, approvalMode?: ApprovalMode, attachmentContext?: { directory?: string }): Promise<void>;
+  send(threadId: string, sendId: string, text: string, leaf: string | null, approvalMode?: ApprovalMode, attachmentContext?: { directory?: string }, skipConversationRecall?: boolean): Promise<void>;
   status(threadId: string, sendId: string): Promise<{ phase: RunPhase; text?: string; activity?: string; progress?: TaskProgress }>;
   stop(threadId: string, sendId: string): Promise<void>;
   conversationUrl(threadId: string): string | undefined;
@@ -118,4 +120,8 @@ export class ChatRuntimeError extends Error {
     this.attachmentFailure = attachmentFailure;
     this.statusCode = statusCode;
   }
+}
+
+export class MissingConversationError extends ChatRuntimeError {
+  constructor() { super("No such conversation", false, undefined, 404); }
 }

@@ -18,6 +18,7 @@ Secrets come from FEISHU_APP_SECRET and OPENMAUSBOT_TOKEN (names can be
 changed in FILE). --check validates both connections without starting a listener.
 State defaults to FILE.state.json. Keep one bridge per Feishu application.
 botId is the default; send /bot in Feishu to choose another workspace bot.
+In a private chat, use /new to start a conversation, /session to switch or /help for all commands.
 See docs/verification/feishu.md for setup, permissions and session routing.`;
 
 export function acquireBridgeLock(path: string): () => void {

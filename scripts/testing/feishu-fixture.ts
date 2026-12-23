@@ -30,7 +30,7 @@ export async function launchFeishuFixture() {
       issue: () => { const next = issued.shift(); if (!next) throw new Error("Fixture session pool exhausted"); return next; },
       isLive: id => live.has(id), revoke: id => live.delete(id),
     },
-    start: async (record, onState) => {
+    start: async (record, onState, updateAccess) => {
       if (record.appSecret !== FEISHU_FIXTURE_SECRET) throw new Error("Fixture credentials rejected");
       const config = managedFeishuConfig(record, fixture.info.url);
       let app = platforms.get(config.appId);
@@ -40,7 +40,7 @@ export async function launchFeishuFixture() {
         if (app !== platform) await app.listen();
       }
       const transport = app.transport(config);
-      const running = await startManagedFeishu({ record, onState, url: fixture.info.url, dataDir: fixture.info.dataDir, transport, allowed: () => live.has(record.sessionId) });
+      const running = await startManagedFeishu({ record, onState, updateAccess, url: fixture.info.url, dataDir: fixture.info.dataDir, transport, allowed: () => live.has(record.sessionId) });
       onState("connected");
       return running;
     },

@@ -38,6 +38,7 @@ import { pendingDirectSend, settleRecordedSteers, type DirectSendInput, type Dir
 import { cancelSteeredMessage, holdSteeredQueue, queuedSteerSender, restoreHeldSteeredQueue, settleHeldSteeredQueue } from "../steer-queue.ts";
 import { handleBotQueueReorder } from "./bot-queue-reorder.ts";
 import { routeRunOwners, type Actor, type RouteRunOwners } from "../host/run-owner.ts";
+import { readOwnedConversation } from "./owned-conversation.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "../store.ts";
 import { extractSteerImages } from "../turn-images.ts";
 import { followupFacts, helperFollowup, helperFollowupBody, mayFollowUp } from "../helper-followup.ts";
@@ -91,7 +92,7 @@ export interface BotMessageRouteDeps extends RequestAnswers {
   acceptDirectSend(input: DirectSendInput, guardedStart?: (currentAtStart: BotRecord) => Promise<DirectSendReceipt>): Promise<DirectSendReceipt>;
   directSendRefusal(botId: string, threadId: string): { status: number; body: Record<string, unknown> } | null;
   startTurn(botId: string, text: string, opts?: {
-    threadId?: string; replyTo?: Message; sendId?: string; sender?: ResolvedSender; trigger?: UsageTrigger; relayed?: boolean;
+    threadId?: string; replyTo?: Message; sendId?: string; sender?: ResolvedSender; trigger?: UsageTrigger; relayed?: boolean; skipConversationRecall?: boolean;
     dataContext?: DataContext; compactOnly?: boolean; cardContinuation?: boolean; editedMessageId?: string;
     app?: { context?: string; fromApp?: Message["fromApp"]; pointed?: Message["pointed"] };
   }): Promise<Message>;
@@ -212,7 +213,7 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
   const pressesInFlight = new Map<string, string | undefined>();
   const appMessageRate = new AppMessageRate();
   const route: RouteHandler = async (ctx) => {
-    const { req, res, path, method, auth, json, readBody, url } = ctx;
+    const { req, res, path, method, auth, json, readBody } = ctx;
     let m: RegExpMatchArray | null = null;
     const requirePinnedClientThread = pinnedClientThread(auth, req);
     const routines = deps.routines();
@@ -221,14 +222,7 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
     if (owned && !ownedMessageSession(auth, !CLOUD_HOME && deps.ownedMessagesEnabled?.() === true)) {
       return json(res, 403, { error: "A paired personal owner session is required", code: "owned_session" });
     }
-    if (m && owned && method === "GET") {
-      const threadId = url.searchParams.get("threadId");
-      if (!threadId || !/^[\w-]+$/.test(threadId)) return json(res, 400, { error: "threadId required" });
-      const bot = store.projectBotForTask(m[1], threadId);
-      if (!bot) return json(res, 404, { error: "no such conversation" });
-      res.setHeader("cache-control", "no-store");
-      return json(res, 200, { activeLeafId: store.activeLeaf(threadId), approvalMode: approvalModeFor(bot) });
-    }
+    if (m && owned && method === "GET") return readOwnedConversation(ctx, m[1], store);
     if (m && method === "POST") {
       const guarded = m[2] === "guarded" || owned;
       const body = await readBody(req);
@@ -417,7 +411,7 @@ export function createBotMessageRoutes(deps: BotMessageRouteDeps): RouteHandler 
             if (guardedAdmission.action === "refuse") {
               throw Object.assign(new Error("wait for a free thread slot before retrying this message"), { status: 409, code: "guarded_busy" });
             }
-            const message = await startTurn(bot.id, text, { threadId, replyTo, sendId, sender: onBehalfOf ? { name: onBehalfOf.name ?? onBehalfOf.email! } : sender, trigger, ...(!owned ? { relayed: true } : {}), dataContext, ...(app ? { app } : {}) });
+            const message = await startTurn(bot.id, text, { threadId, replyTo, sendId, sender: onBehalfOf ? { name: onBehalfOf.name ?? onBehalfOf.email! } : sender, trigger, ...(!owned ? { relayed: true } : {}), ...(ownedBody?.data?.skipConversationRecall ? { skipConversationRecall: true } : {}), dataContext, ...(app ? { app } : {}) });
             return { ok: true as const, threadId, message };
           }
         : undefined;
